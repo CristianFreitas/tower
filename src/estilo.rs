@@ -29,6 +29,8 @@ tr.grupo td{background:var(--bg);font-weight:600;color:var(--mudo)}
 .s-sucesso{fill:var(--ok)}.s-falha{fill:var(--falha)}.s-rodando{fill:var(--run)}.s-pulada{fill:var(--skip)}.s-barra{fill:var(--barra)}.calor-base{fill:var(--calor)}
 .acoes{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
 button,.botao{font:inherit;padding:6px 14px;border-radius:6px;border:1px solid var(--borda);background:var(--card);color:var(--tx);cursor:pointer}
+button.link{border:0;background:none;color:var(--link);padding:2px 0;text-decoration:underline}
+header form{margin:0}
 button.primario{background:var(--barra);border-color:var(--barra);color:#fff}
 input[type=password],textarea{font:inherit;width:100%;padding:8px;border-radius:6px;border:1px solid var(--borda);background:var(--bg);color:var(--tx)}
 textarea{min-height:90px}

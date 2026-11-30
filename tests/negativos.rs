@@ -84,3 +84,50 @@ async fn login_abre_sem_cookie() {
     assert_eq!(r.status, 200);
     assert!(r.corpo.contains("Tower"));
 }
+
+#[tokio::test]
+async fn corpo_acima_de_4mb_413() {
+    let grande = "x".repeat(5 * 1024 * 1024);
+    let r = chamar(&app(DB_FALSO), "POST", "/api/ingest", Some(TOKEN), None, Some((JSON, &grande))).await;
+    assert_eq!(r.status, 413);
+    assert!(r.corpo.contains("4 MB"), "{}", r.corpo);
+}
+
+#[tokio::test]
+async fn corpo_de_3mb_passa_do_limite() {
+    // JSON inválido (400) prova que o corpo de 3 MB foi lido e não barrado por tamanho.
+    let medio = "x".repeat(3 * 1024 * 1024);
+    let r = chamar(&app(DB_FALSO), "POST", "/api/ingest", Some(TOKEN), None, Some((JSON, &medio))).await;
+    assert_eq!(r.status, 400);
+}
+
+#[tokio::test]
+async fn sair_so_aceita_post() {
+    let ck = cookie_valido();
+    let r = chamar(&app(DB_FALSO), "GET", "/sair", None, Some(&ck), None).await;
+    assert_eq!(r.status, 405);
+    let r = chamar(&app(DB_FALSO), "POST", "/sair", None, Some(&ck), None).await;
+    assert_eq!(r.status, 303);
+    assert!(r.set_cookie.unwrap().contains("Max-Age=0"));
+}
+
+#[tokio::test]
+async fn cabecalhos_de_seguranca_em_todas_as_respostas() {
+    use axum::http::{Request, header};
+    use tower::ServiceExt;
+    for (uri, esperado) in [("/login", 200), ("/", 303), ("/api/agente/estado", 401), ("/nada", 303)] {
+        let r = app(DB_FALSO).oneshot(Request::builder().uri(uri).body(axum::body::Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(r.status().as_u16(), esperado, "{uri}");
+        let h = r.headers();
+        assert_eq!(h["x-frame-options"], "DENY", "{uri}");
+        assert_eq!(h[header::CONTENT_SECURITY_POLICY], "default-src 'self'; style-src 'unsafe-inline'; img-src 'self' data:");
+        assert!(h.contains_key("referrer-policy"));
+    }
+}
+
+#[tokio::test]
+async fn senha_errada_demora_ao_menos_1s() {
+    let t = std::time::Instant::now();
+    chamar(&app(DB_FALSO), "POST", "/login", None, None, Some(("application/x-www-form-urlencoded", "senha=errada"))).await;
+    assert!(t.elapsed() >= std::time::Duration::from_millis(990));
+}

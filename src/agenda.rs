@@ -26,10 +26,13 @@ pub fn anterior(agenda: &str, agora: DateTime<Utc>) -> Option<DateTime<Utc>> {
 }
 
 /// Atrasado: sem execução nem batimento desde a última ocorrência esperada,
-/// passada a tolerância de 30 min. Pausado nunca fica atrasado; agenda inválida também não.
+/// passada a tolerância de 30 min. Fluxo criado depois da ocorrência esperada não conta como
+/// atrasado (a referência é o mais recente entre atividade e criação). Pausado nunca fica
+/// atrasado; agenda inválida também não.
 pub fn atrasado(
     agenda: &str,
     ultima_atividade: Option<DateTime<Utc>>,
+    criado_em: DateTime<Utc>,
     pausado: bool,
     agora: DateTime<Utc>,
 ) -> bool {
@@ -42,10 +45,7 @@ pub fn atrasado(
     if agora < esperada + Duration::minutes(TOLERANCIA_MIN) {
         return false;
     }
-    match ultima_atividade {
-        Some(a) => a < esperada,
-        None => true,
-    }
+    ultima_atividade.map_or(criado_em, |a| a.max(criado_em)) < esperada
 }
 
 #[cfg(test)]
@@ -66,28 +66,36 @@ mod testes {
 
     #[test]
     fn dentro_da_tolerancia_nao_atrasa() {
-        assert!(!atrasado("0 9 * * *", None, false, utc(30, 12, 29)));
+        assert!(!atrasado("0 9 * * *", None, utc(1, 0, 0), false, utc(30, 12, 29)));
     }
 
     #[test]
     fn sem_atividade_apos_tolerancia_atrasa() {
-        assert!(atrasado("0 9 * * *", None, false, utc(30, 12, 31)));
-        assert!(atrasado("0 9 * * *", Some(utc(29, 12, 0)), false, utc(30, 12, 31)));
+        assert!(atrasado("0 9 * * *", None, utc(1, 0, 0), false, utc(30, 12, 31)));
+        assert!(atrasado("0 9 * * *", Some(utc(29, 12, 0)), utc(1, 0, 0), false, utc(30, 12, 31)));
     }
 
     #[test]
     fn execucao_ou_batimento_desde_a_ocorrencia_evita_atraso() {
-        assert!(!atrasado("0 9 * * *", Some(utc(30, 12, 5)), false, utc(30, 14, 0)));
+        assert!(!atrasado("0 9 * * *", Some(utc(30, 12, 5)), utc(1, 0, 0), false, utc(30, 14, 0)));
+    }
+
+    #[test]
+    fn criado_depois_da_ocorrencia_nao_atrasa() {
+        // Criado às 09:10 (12:10 UTC), depois da ocorrência das 09:00; agora 10:00 sem atividade.
+        assert!(!atrasado("0 9 * * *", None, utc(30, 12, 10), false, utc(30, 13, 0)));
+        // Mas na ocorrência seguinte (dia 1) passa a atrasar.
+        assert!(atrasado("0 9 * * *", None, utc(30, 12, 10), false, Utc.with_ymd_and_hms(2026, 12, 1, 12, 31, 0).unwrap()));
     }
 
     #[test]
     fn pausado_nunca_atrasa() {
-        assert!(!atrasado("0 9 * * *", None, true, utc(30, 20, 0)));
+        assert!(!atrasado("0 9 * * *", None, utc(1, 0, 0), true, utc(30, 20, 0)));
     }
 
     #[test]
     fn agenda_invalida_nao_atrasa() {
-        assert!(!atrasado("lixo", None, false, utc(30, 20, 0)));
+        assert!(!atrasado("lixo", None, utc(1, 0, 0), false, utc(30, 20, 0)));
         assert_eq!(proxima("lixo", utc(30, 20, 0)), None);
     }
 }

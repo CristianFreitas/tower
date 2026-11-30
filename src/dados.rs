@@ -45,7 +45,7 @@ pub struct ExecIn {
     pub inicio: DateTime<Utc>,
     pub fim: Option<DateTime<Utc>>,
     pub status: String,
-    pub codigo_saida: Option<i32>,
+    pub codigo_saida: Option<i64>,
     #[serde(default)]
     pub log_final: String,
     #[serde(default)]
@@ -64,55 +64,89 @@ pub enum ErroIngest {
     Banco(String),
 }
 
-pub async fn ingerir(cli: &mut Client, p: &Ingest) -> Result<(usize, usize, usize), ErroIngest> {
+pub struct ResultadoIngest {
+    pub fluxos: usize,
+    pub execucoes: usize,
+    pub batimentos: usize,
+    pub ignoradas: usize,
+}
+
+/// Postgres recusa NUL em texto.
+pub fn limpa(s: &str) -> String {
+    s.replace('\0', "")
+}
+
+/// Mantém só a última ocorrência de cada chave, preservando a ordem de chegada.
+fn dedup<T>(v: Vec<T>, chave: impl Fn(&T) -> String) -> Vec<T> {
+    let mut vistos = std::collections::HashSet::new();
+    let mut r: Vec<T> = v.into_iter().rev().filter(|x| vistos.insert(chave(x))).collect();
+    r.reverse();
+    r
+}
+
+pub async fn ingerir(cli: &mut Client, p: &Ingest) -> Result<ResultadoIngest, ErroIngest> {
     for x in &p.execucoes {
         if !["sucesso", "falha", "rodando", "pulada"].contains(&x.status.as_str()) {
-            return Err(ErroIngest::Invalido(format!("status inválido: {}", x.status)));
-        }
-        if x.chave.is_empty() {
-            return Err(ErroIngest::Invalido("chave vazia".into()));
+            return Err(ErroIngest::Invalido(format!("status inválido: {}", limpa(&x.status))));
         }
     }
-    if p.fluxos.iter().any(|f| f.slug.is_empty()) {
-        return Err(ErroIngest::Invalido("slug vazio".into()));
-    }
-    let b = |err: tokio_postgres::Error| ErroIngest::Banco(err.to_string());
+    let fluxos = dedup(p.fluxos.iter().filter(|f| !limpa(&f.slug).is_empty()).collect::<Vec<_>>(), |f| limpa(&f.slug));
+    let execs = dedup(p.execucoes.iter().filter(|x| !limpa(&x.chave).is_empty()).collect::<Vec<_>>(), |x| limpa(&x.chave));
+    let b = |err: tokio_postgres::Error| ErroIngest::Banco(crate::db::cadeia(&err));
     let tx = cli.transaction().await.map_err(b)?;
-    for f in &p.fluxos {
+
+    if !fluxos.is_empty() {
+        let col = |f: fn(&FluxoIn) -> &str| fluxos.iter().map(|x| limpa(f(x))).collect::<Vec<String>>();
         tx.execute(
-            "INSERT INTO fluxos (slug, nome, projeto, agenda, comando, log_glob) VALUES ($1,$2,$3,$4,$5,$6)
-             ON CONFLICT (slug) DO UPDATE SET nome=$2, projeto=$3, agenda=$4, comando=$5, log_glob=$6, atualizado_em=now()",
-            &[&f.slug, &f.nome, &f.projeto, &f.agenda, &f.comando, &f.log_glob],
+            "INSERT INTO fluxos (slug, nome, projeto, agenda, comando, log_glob)
+             SELECT * FROM UNNEST($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[])
+             ON CONFLICT (slug) DO UPDATE SET nome=EXCLUDED.nome, projeto=EXCLUDED.projeto, agenda=EXCLUDED.agenda,
+               comando=EXCLUDED.comando, log_glob=EXCLUDED.log_glob, atualizado_em=now()",
+            &[&col(|f| &f.slug), &col(|f| &f.nome), &col(|f| &f.projeto), &col(|f| &f.agenda), &col(|f| &f.comando), &col(|f| &f.log_glob)],
         )
         .await
         .map_err(b)?;
     }
-    for x in &p.execucoes {
-        let existe = tx.query_opt("SELECT 1 FROM fluxos WHERE slug=$1", &[&x.fluxo]).await.map_err(b)?;
-        if existe.is_none() {
-            return Err(ErroIngest::Invalido(format!("fluxo desconhecido: {}", x.fluxo)));
-        }
-        tx.execute(
-            "INSERT INTO execucoes (chave, fluxo, inicio, fim, status, codigo_saida, log_final, arquivo)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-             ON CONFLICT (chave) DO UPDATE SET fim=$4, status=$5, codigo_saida=$6, log_final=$7, arquivo=$8, inicio=$3",
-            &[&x.chave, &x.fluxo, &x.inicio, &x.fim, &x.status, &x.codigo_saida, &x.log_final, &x.arquivo],
-        )
-        .await
-        .map_err(b)?;
-    }
-    let mut bat = 0;
-    for x in &p.batimentos {
-        bat += tx
+
+    let mut gravadas = 0;
+    if !execs.is_empty() {
+        let col = |f: fn(&ExecIn) -> &str| execs.iter().map(|x| limpa(f(x))).collect::<Vec<String>>();
+        let inicio: Vec<DateTime<Utc>> = execs.iter().map(|x| x.inicio).collect();
+        let fim: Vec<Option<DateTime<Utc>>> = execs.iter().map(|x| x.fim).collect();
+        let codigo: Vec<Option<i32>> =
+            execs.iter().map(|x| x.codigo_saida.map(|c| c.clamp(i32::MIN as i64, i32::MAX as i64) as i32)).collect();
+        // O JOIN com fluxos descarta execuções de fluxo desconhecido sem derrubar o lote.
+        gravadas = tx
             .execute(
-                "UPDATE fluxos SET ultimo_batimento = GREATEST(COALESCE(ultimo_batimento, $2), $2) WHERE slug=$1",
-                &[&x.fluxo, &x.visto_em],
+                "INSERT INTO execucoes (chave, fluxo, inicio, fim, status, codigo_saida, log_final, arquivo)
+                 SELECT t.chave, t.fluxo, t.inicio, t.fim, t.status, t.codigo, t.log, t.arq
+                 FROM UNNEST($1::text[], $2::text[], $3::timestamptz[], $4::timestamptz[], $5::text[], $6::int4[], $7::text[], $8::text[])
+                      AS t(chave, fluxo, inicio, fim, status, codigo, log, arq)
+                 JOIN fluxos f ON f.slug = t.fluxo
+                 ON CONFLICT (chave) DO UPDATE SET inicio=EXCLUDED.inicio, fim=EXCLUDED.fim, status=EXCLUDED.status,
+                   codigo_saida=EXCLUDED.codigo_saida, log_final=EXCLUDED.log_final, arquivo=EXCLUDED.arquivo",
+                &[&col(|x| &x.chave), &col(|x| &x.fluxo), &inicio, &fim, &col(|x| &x.status), &codigo, &col(|x| &x.log_final), &col(|x| &x.arquivo)],
+            )
+            .await
+            .map_err(b)? as usize;
+    }
+
+    let mut bat = 0;
+    if !p.batimentos.is_empty() {
+        let f: Vec<String> = p.batimentos.iter().map(|x| limpa(&x.fluxo)).collect();
+        let v: Vec<DateTime<Utc>> = p.batimentos.iter().map(|x| x.visto_em).collect();
+        bat = tx
+            .execute(
+                "UPDATE fluxos SET ultimo_batimento = GREATEST(COALESCE(ultimo_batimento, t.v), t.v)
+                 FROM (SELECT fluxo, max(v) AS v FROM UNNEST($1::text[], $2::timestamptz[]) AS u(fluxo, v) GROUP BY fluxo) t
+                 WHERE fluxos.slug = t.fluxo",
+                &[&f, &v],
             )
             .await
             .map_err(b)? as usize;
     }
     tx.commit().await.map_err(b)?;
-    Ok((p.fluxos.len(), p.execucoes.len(), bat))
+    Ok(ResultadoIngest { fluxos: fluxos.len(), execucoes: gravadas, batimentos: bat, ignoradas: execs.len() - gravadas })
 }
 
 // ---------- agente ----------
@@ -142,19 +176,26 @@ pub async fn estado_agente(cli: &Client) -> Res<(Vec<String>, Vec<ComandoAgente>
     Ok((pausados, comandos))
 }
 
-/// Marca entregue. `false` se o id não existe.
+/// Marca entregue (só se ainda pendente; reconfirmar não altera). `false` se o id não existe.
 pub async fn confirmar(cli: &Client, id: i64, ok: bool, detalhe: &str) -> Res<bool> {
+    let detalhe = limpa(detalhe);
     let n = cli
-        .execute("UPDATE comandos SET entregue_em=now(), ok=$2, detalhe=$3 WHERE id=$1", &[&id, &ok, &detalhe])
+        .execute(
+            "UPDATE comandos SET entregue_em=now(), ok=$2, detalhe=$3 WHERE id=$1 AND entregue_em IS NULL",
+            &[&id, &ok, &detalhe],
+        )
         .await
         .map_err(e)?;
-    Ok(n > 0)
+    if n > 0 {
+        return Ok(true);
+    }
+    Ok(cli.query_opt("SELECT 1 FROM comandos WHERE id=$1", &[&id]).await.map_err(e)?.is_some())
 }
 
 // ---------- painel: ações ----------
 
-pub async fn alternar_pausa(cli: &Client, slug: &str) -> Res<bool> {
-    Ok(cli.execute("UPDATE fluxos SET pausado = NOT pausado, atualizado_em=now() WHERE slug=$1", &[&slug]).await.map_err(e)? > 0)
+pub async fn definir_pausa(cli: &Client, slug: &str, pausado: bool) -> Res<bool> {
+    Ok(cli.execute("UPDATE fluxos SET pausado=$2, atualizado_em=now() WHERE slug=$1", &[&slug, &pausado]).await.map_err(e)? > 0)
 }
 
 pub async fn salvar_notas(cli: &Client, slug: &str, notas: &str) -> Res<bool> {
@@ -191,6 +232,7 @@ pub struct Fluxo {
     pub pausado: bool,
     pub notas: String,
     pub ultimo_batimento: Option<DateTime<Utc>>,
+    pub criado_em: DateTime<Utc>,
 }
 
 fn fluxo_de(r: &Row) -> Fluxo {
@@ -204,6 +246,7 @@ fn fluxo_de(r: &Row) -> Fluxo {
         pausado: r.get("pausado"),
         notas: r.get("notas"),
         ultimo_batimento: r.get("ultimo_batimento"),
+        criado_em: r.get("criado_em"),
     }
 }
 

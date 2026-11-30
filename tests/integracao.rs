@@ -3,6 +3,7 @@ mod comum;
 use comum::*;
 use serde_json::{Value, json};
 
+type DateTimeAny = chrono::DateTime<chrono::Utc>;
 const JSON: &str = "application/json";
 
 fn url() -> Option<String> {
@@ -46,7 +47,7 @@ async fn ingest_idempotente_e_rodando_vira_sucesso() {
     let r = ingest(&app, corpo.clone()).await;
     assert_eq!(r.status, 200, "{}", r.corpo);
     let v: Value = serde_json::from_str(&r.corpo).unwrap();
-    assert_eq!(v, json!({ "fluxos": 1, "execucoes": 1, "batimentos": 0 }));
+    assert_eq!(v, json!({ "fluxos": 1, "execucoes": 1, "batimentos": 0, "ignoradas": 0 }));
     assert_eq!(ingest(&app, corpo).await.status, 200);
     let n: i64 = db.query_one("SELECT count(*) FROM execucoes WHERE chave=$1", &[&chave]).await.unwrap().get(0);
     assert_eq!(n, 1);
@@ -60,14 +61,48 @@ async fn ingest_idempotente_e_rodando_vira_sucesso() {
 }
 
 #[tokio::test]
-async fn ingest_invalido_400() {
+async fn ingest_status_invalido_400_e_fluxo_desconhecido_ignorado() {
     let Some(u) = url() else { return };
     let (app, s) = (app(&u), sufixo());
-    let r = ingest(&app, json!({ "execucoes": [exec_json("c", &format!("nao-existe-{s}"), "sucesso", Value::Null)] })).await;
-    assert_eq!(r.status, 400);
     let slug = format!("inv-{s}");
     let r = ingest(&app, json!({ "fluxos": [fluxo_json(&slug)], "execucoes": [exec_json("c", &slug, "quebrado", Value::Null)] })).await;
     assert_eq!(r.status, 400);
+    // Fluxo desconhecido não derruba o lote: a execução válida do mesmo lote é gravada.
+    let corpo = json!({ "fluxos": [fluxo_json(&slug)], "execucoes": [
+        exec_json(&format!("orf-{s}"), &format!("nao-existe-{s}"), "sucesso", Value::Null),
+        exec_json(&format!("ok-{s}"), &slug, "sucesso", json!("2026-11-30T09:12:40-03:00")) ] });
+    let r = ingest(&app, corpo).await;
+    assert_eq!(r.status, 200, "{}", r.corpo);
+    let v: Value = serde_json::from_str(&r.corpo).unwrap();
+    assert_eq!((v["execucoes"].as_i64(), v["ignoradas"].as_i64()), (Some(1), Some(1)));
+}
+
+#[tokio::test]
+async fn ingest_remove_nul_e_aceita_codigo_grande() {
+    let Some(u) = url() else { return };
+    let (app, db, s) = (app(&u), direto(&u).await, sufixo());
+    let slug = format!("nul-{s}");
+    let mut x = exec_json(&format!("n-{s}"), &slug, "falha", json!("2026-11-30T09:12:40-03:00"));
+    x["log_final"] = json!("a\u{0}b");
+    x["codigo_saida"] = json!(4_000_000_000_i64);
+    let r = ingest(&app, json!({ "fluxos": [fluxo_json(&slug)], "execucoes": [x] })).await;
+    assert_eq!(r.status, 200, "{}", r.corpo);
+    let r = db.query_one("SELECT log_final, codigo_saida FROM execucoes WHERE chave=$1", &[&format!("n-{s}")]).await.unwrap();
+    assert_eq!(r.get::<_, String>(0), "ab");
+    assert_eq!(r.get::<_, i32>(1), i32::MAX);
+}
+
+#[tokio::test]
+async fn lote_com_chaves_repetidas_nao_quebra() {
+    let Some(u) = url() else { return };
+    let (app, db, s) = (app(&u), direto(&u).await, sufixo());
+    let slug = format!("dup-{s}");
+    let k = format!("d-{s}");
+    let corpo = json!({ "fluxos": [fluxo_json(&slug), fluxo_json(&slug)], "execucoes": [
+        exec_json(&k, &slug, "rodando", Value::Null), exec_json(&k, &slug, "sucesso", json!("2026-11-30T09:12:40-03:00")) ] });
+    assert_eq!(ingest(&app, corpo).await.status, 200);
+    let st: String = db.query_one("SELECT status FROM execucoes WHERE chave=$1", &[&k]).await.unwrap().get(0);
+    assert_eq!(st, "sucesso");
 }
 
 #[tokio::test]
@@ -78,7 +113,7 @@ async fn upsert_de_fluxo_preserva_pausado_e_notas() {
     assert_eq!(ingest(&app, json!({ "fluxos": [fluxo_json(&slug)] })).await.status, 200);
     let ck = cookie_valido();
     let f = |p: &str| format!("/fluxos/{slug}/{p}");
-    assert_eq!(chamar(&app, "POST", &f("pausar"), None, Some(&ck), None).await.status, 303);
+    assert_eq!(chamar(&app, "POST", &f("pausar"), None, Some(&ck), Some(("application/x-www-form-urlencoded", "pausado=true"))).await.status, 303);
     let r = chamar(&app, "POST", &f("notas"), None, Some(&ck), Some(("application/x-www-form-urlencoded", "notas=minha+nota"))).await;
     assert_eq!(r.status, 303);
     let mut novo = fluxo_json(&slug);
@@ -97,7 +132,10 @@ async fn estado_comandos_e_confirmacao() {
     let slug = format!("cmd-{s}");
     ingest(&app, json!({ "fluxos": [fluxo_json(&slug)], "batimentos": [{ "fluxo": slug, "visto_em": "2026-11-30T10:05:00-03:00" }] })).await;
     let ck = cookie_valido();
-    chamar(&app, "POST", &format!("/fluxos/{slug}/pausar"), None, Some(&ck), None).await;
+    let pz = |v: &str| format!("pausado={v}");
+    chamar(&app, "POST", &format!("/fluxos/{slug}/pausar"), None, Some(&ck), Some(("application/x-www-form-urlencoded", &pz("true")))).await;
+    // Enviar o mesmo alvo duas vezes não desfaz a pausa (não alterna).
+    chamar(&app, "POST", &format!("/fluxos/{slug}/pausar"), None, Some(&ck), Some(("application/x-www-form-urlencoded", &pz("true")))).await;
     let r1 = chamar(&app, "POST", &format!("/fluxos/{slug}/rodar"), None, Some(&ck), None).await;
     assert!(r1.location.unwrap().contains("rodar_ok"));
     let r2 = chamar(&app, "POST", &format!("/fluxos/{slug}/rodar"), None, Some(&ck), None).await;
@@ -125,6 +163,14 @@ async fn estado_comandos_e_confirmacao() {
 
     let v: Value = serde_json::from_str(&chamar(&app, "GET", "/api/agente/estado", Some(TOKEN), None, None).await.corpo).unwrap();
     assert!(!v["comandos"].as_array().unwrap().iter().any(|c| c["id"].as_i64() == Some(id)));
+    // Reconfirmar devolve 200 sem alterar.
+    let de: DateTimeAny = db.query_one("SELECT entregue_em FROM comandos WHERE id=$1", &[&id]).await.unwrap().get(0);
+    let outra = chamar(&app, "POST", &format!("/api/agente/comandos/{id}/confirmar"), Some(TOKEN), None, Some((JSON, r#"{"ok":false,"detalhe":"outro"}"#))).await;
+    assert_eq!(outra.status, 200);
+    let r = db.query_one("SELECT entregue_em, ok, detalhe FROM comandos WHERE id=$1", &[&id]).await.unwrap();
+    assert_eq!(r.get::<_, DateTimeAny>(0), de);
+    assert_eq!(r.get::<_, Option<bool>>(1), Some(true));
+    assert_eq!(r.get::<_, Option<String>>(2).as_deref(), Some("pid 1234"));
     // Depois de entregue, um novo "rodar agora" é aceito de novo.
     let r3 = chamar(&app, "POST", &format!("/fluxos/{slug}/rodar"), None, Some(&ck), None).await;
     assert!(r3.location.unwrap().contains("rodar_ok"));
@@ -153,4 +199,35 @@ async fn paginas_autenticadas_respondem_200_e_escapam_log() {
     assert!(r.corpo.contains("linha &lt;b&gt;1&lt;/b&gt;"));
     assert_eq!(chamar(&app, "GET", "/execucoes/999999999", None, Some(&ck), None).await.status, 404);
     assert_eq!(chamar(&app, "GET", "/fluxos/nao-existe", None, Some(&ck), None).await.status, 404);
+}
+
+#[tokio::test]
+async fn slug_com_espaco_e_acento_e_codificado_no_redirect() {
+    let Some(u) = url() else { return };
+    let (app, s) = (app(&u), sufixo());
+    let slug = format!("a b é {s}");
+    ingest(&app, json!({ "fluxos": [fluxo_json(&slug)] })).await;
+    let cod = tower_panel::web::url_seg(&slug);
+    assert!(!cod.contains(' ') && cod.contains("%20") && cod.contains("%C3%A9"));
+    let ck = cookie_valido();
+    let r = chamar(&app, "POST", &format!("/fluxos/{cod}/notas"), None, Some(&ck), Some(("application/x-www-form-urlencoded", "notas=x"))).await;
+    assert_eq!(r.status, 303);
+    assert!(r.location.as_deref().unwrap().starts_with(&format!("/fluxos/{cod}?")), "{:?}", r.location);
+    let pag = chamar(&app, "GET", &format!("/fluxos/{cod}"), None, Some(&ck), None).await;
+    assert_eq!(pag.status, 200);
+}
+
+#[tokio::test]
+async fn fluxo_recem_criado_nao_aparece_atrasado() {
+    let Some(u) = url() else { return };
+    let (app, s) = (app(&u), sufixo());
+    let slug = format!("novo-{s}");
+    // Agenda a cada minuto: a última ocorrência é sempre posterior à criação por menos de 30 min.
+    let mut f = fluxo_json(&slug);
+    f["agenda"] = json!("* * * * *");
+    f["nome"] = json!(format!("NOVO-{s}"));
+    ingest(&app, json!({ "fluxos": [f] })).await;
+    let r = chamar(&app, "GET", "/", None, Some(&cookie_valido()), None).await;
+    let linha = r.corpo.split("<tr>").find(|t| t.contains(&format!("NOVO-{s}"))).expect("linha do fluxo");
+    assert!(!linha.contains("atrasado"));
 }

@@ -37,3 +37,11 @@ CREATE TABLE IF NOT EXISTS comandos (
 );
 CREATE INDEX IF NOT EXISTS comandos_pendentes ON comandos (id) WHERE entregue_em IS NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS comandos_um_pendente ON comandos (fluxo, acao) WHERE entregue_em IS NULL;
+-- O ALTER só roda se faltar a coluna: ele pega lock exclusivo e, a cada partida a frio, travaria o ingest em curso.
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+                 WHERE table_schema = current_schema() AND table_name = 'fluxos' AND column_name = 'criado_em') THEN
+    ALTER TABLE fluxos ADD COLUMN criado_em timestamptz NOT NULL DEFAULT now();
+  END IF;
+END $$;

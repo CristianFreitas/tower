@@ -5,7 +5,7 @@ use crate::{agenda, auth, config::Config, db::Db, estilo::CSS, svg};
 use axum::{
     Form, Router,
     body::Bytes,
-    extract::{Path, Query, Request, State},
+    extract::{DefaultBodyLimit, Path, Query, Request, State, rejection::BytesRejection},
     http::{HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Redirect, Response},
@@ -17,6 +17,9 @@ use maud::{DOCTYPE, Markup, PreEscaped, html};
 use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;
+
+/// Teto do corpo aceito (o agente manda lotes de até 3 MB).
+pub const LIMITE_CORPO: usize = 4 * 1024 * 1024;
 
 pub struct Estado {
     pub cfg: Result<Config, String>,
@@ -39,7 +42,7 @@ pub fn router(estado: Arc<Estado>) -> Router {
     Router::new()
         .route("/", get(inicio))
         .route("/login", get(login_form).post(login_enviar))
-        .route("/sair", get(sair).post(sair))
+        .route("/sair", post(sair))
         .route("/fluxos/{slug}", get(fluxo_pagina))
         .route("/fluxos/{slug}/pausar", post(pausar))
         .route("/fluxos/{slug}/rodar", post(rodar))
@@ -51,6 +54,7 @@ pub fn router(estado: Arc<Estado>) -> Router {
         .route("/api/agente/estado", get(api_estado))
         .route("/api/agente/comandos/{id}/confirmar", post(api_confirmar))
         .fallback(nao_encontrado)
+        .layer(DefaultBodyLimit::max(LIMITE_CORPO))
         .layer(middleware::from_fn_with_state(estado.clone(), guarda))
         .with_state(estado)
 }
@@ -69,7 +73,19 @@ fn agora_unix() -> i64 {
     Utc::now().timestamp()
 }
 
+const CSP: &str = "default-src 'self'; style-src 'unsafe-inline'; img-src 'self' data:";
+
 async fn guarda(State(st): S, req: Request, next: Next) -> Response {
+    let mut r = guarda_interna(st, req, next).await;
+    let h = r.headers_mut();
+    h.insert("x-frame-options", HeaderValue::from_static("DENY"));
+    h.insert("content-security-policy", HeaderValue::from_static(CSP));
+    h.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+    h.insert("x-content-type-options", HeaderValue::from_static("nosniff"));
+    r
+}
+
+async fn guarda_interna(st: Arc<Estado>, req: Request, next: Next) -> Response {
     let cfg = match &st.cfg {
         Ok(c) => c,
         Err(m) => return texto(StatusCode::INTERNAL_SERVER_ERROR, &format!("Tower mal configurada: {m}")),
@@ -99,6 +115,19 @@ async fn guarda(State(st): S, req: Request, next: Next) -> Response {
 }
 
 // ---------- apresentação ----------
+
+/// Codifica um segmento de URL (tudo fora de A-Z a-z 0-9 - . _ ~ vira %XX).
+pub fn url_seg(s: &str) -> String {
+    let mut o = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            o.push(b as char);
+        } else {
+            o.push_str(&format!("%{b:02X}"));
+        }
+    }
+    o
+}
 
 fn fmt_dt(d: DateTime<Utc>) -> String {
     d.with_timezone(&Sao_Paulo).format("%d/%m %H:%M").to_string()
@@ -138,7 +167,7 @@ fn pagina(titulo: &str, ativo: &str, refresh: bool, corpo: Markup) -> Markup {
                     strong { "Tower" }
                     nav {
                         (item("/", "Visão geral")) (item("/analises", "Análises")) (item("/comandos", "Comandos"))
-                        a href="/sair" { "Sair" }
+                        form method="post" action="/sair" { button type="submit" class="link" { "Sair" } }
                     }
                 }
                 main { (corpo) }
@@ -220,6 +249,7 @@ async fn login_form() -> Markup {
 async fn login_enviar(State(st): S, Form(f): Form<LoginForm>) -> Response {
     let cfg = st.cfg();
     if !auth::iguais(&f.senha, &cfg.senha) {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         return (StatusCode::UNAUTHORIZED, tela_login(true)).into_response();
     }
     let valor = auth::assinar(&cfg.segredo, agora_unix() + auth::VALIDADE_S);
@@ -253,7 +283,7 @@ async fn inicio(State(st): S) -> Response {
     let k = tenta!(dados::kpis(&cli).await);
     let agora = Utc::now();
     let atrasado = |r: &dados::ResumoFluxo| {
-        agenda::atrasado(&r.fluxo.agenda, r.ultima_atividade(), r.fluxo.pausado, agora)
+        agenda::atrasado(&r.fluxo.agenda, r.ultima_atividade(), r.fluxo.criado_em, r.fluxo.pausado, agora)
     };
     let n_atrasados = resumos.iter().filter(|r| atrasado(r)).count();
     let n_pausados = resumos.iter().filter(|r| r.fluxo.pausado).count();
@@ -282,7 +312,7 @@ async fn inicio(State(st): S) -> Response {
                         tr class="grupo" { td colspan="7" { (if proj.is_empty() { "(sem projeto)" } else { proj.as_str() }) } }
                         @for r in fl {
                             tr {
-                                td { a href=(format!("/fluxos/{}", r.fluxo.slug)) { (r.fluxo.nome) } }
+                                td { a href=(format!("/fluxos/{}", url_seg(&r.fluxo.slug))) { (r.fluxo.nome) } }
                                 td { (selo_status(r.ultimo_status.as_deref())) }
                                 td { (fmt_dt_opt(r.ultima_atividade())) }
                                 td { (fmt_dur(r.ultima_duracao)) }
@@ -340,7 +370,7 @@ async fn fluxo_pagina(State(st): S, Path(slug): Path<String>, Query(q): Query<Co
         .collect();
     let barras: Vec<(f64, &str)> = ult.iter().map(|x| (x.duracao.unwrap_or(0.0), x.status.as_str())).collect();
     let paginas = (total + dados::POR_PAGINA - 1) / dados::POR_PAGINA;
-    let base = format!("/fluxos/{}", f.slug);
+    let base = format!("/fluxos/{}", url_seg(&f.slug));
     let corpo = html! {
         h1 { (f.nome) }
         @if let Some(a) = q.aviso.as_deref().and_then(texto_aviso) { p class="aviso" { (a) } }
@@ -356,6 +386,7 @@ async fn fluxo_pagina(State(st): S, Path(slug): Path<String>, Query(q): Query<Co
             }
             div class="acoes" {
                 form method="post" action=(format!("{base}/pausar")) {
+                    input type="hidden" name="pausado" value=(if f.pausado { "false" } else { "true" });
                     button type="submit" { (if f.pausado { "Retomar" } else { "Pausar" }) }
                 }
                 form method="post" action=(format!("{base}/rodar")) {
@@ -402,12 +433,17 @@ async fn fluxo_pagina(State(st): S, Path(slug): Path<String>, Query(q): Query<Co
 }
 
 fn volta(slug: &str, aviso: &str) -> Response {
-    Redirect::to(&format!("/fluxos/{slug}?aviso={aviso}")).into_response()
+    Redirect::to(&format!("/fluxos/{}?aviso={aviso}", url_seg(slug))).into_response()
 }
 
-async fn pausar(State(st): S, Path(slug): Path<String>) -> Response {
+#[derive(Deserialize)]
+struct PausaForm {
+    pausado: bool,
+}
+
+async fn pausar(State(st): S, Path(slug): Path<String>, Form(f): Form<PausaForm>) -> Response {
     let cli = cli!(st);
-    if !tenta!(dados::alternar_pausa(&cli, &slug).await) {
+    if !tenta!(dados::definir_pausa(&cli, &slug, f.pausado).await) {
         return pagina_erro(StatusCode::NOT_FOUND, "Fluxo não encontrado.");
     }
     volta(&slug, "pausa")
@@ -444,7 +480,7 @@ async fn execucao_pagina(State(st): S, Path(id): Path<i64>) -> Response {
         h1 { "Execução " (x.id) }
         div class="painel" {
             dl {
-                dt { "Fluxo" } dd { a href=(format!("/fluxos/{}", x.fluxo)) { (x.fluxo_nome) } }
+                dt { "Fluxo" } dd { a href=(format!("/fluxos/{}", url_seg(&x.fluxo))) { (x.fluxo_nome) } }
                 dt { "Status" } dd { (selo_status(Some(&x.status))) }
                 dt { "Início" } dd { (fmt_dt(x.inicio)) }
                 dt { "Fim" } dd { (fmt_dt_opt(x.fim)) }
@@ -509,7 +545,7 @@ async fn comandos_pagina(State(st): S) -> Response {
                     @for c in &cs {
                         tr {
                             td { (c.id) }
-                            td { a href=(format!("/fluxos/{}", c.fluxo)) { (c.fluxo) } }
+                            td { a href=(format!("/fluxos/{}", url_seg(&c.fluxo))) { (c.fluxo) } }
                             td { (c.acao) }
                             td { (fmt_dt(c.criado_em)) }
                             td { @if c.entregue_em.is_some() { "entregue" } @else { span class="selo pendente" { "pendente" } } }
@@ -528,7 +564,22 @@ async fn comandos_pagina(State(st): S) -> Response {
 
 // ---------- API do agente ----------
 
-async fn api_ingest(State(st): S, corpo: Bytes) -> Response {
+fn corpo_ou_erro(c: Result<Bytes, BytesRejection>) -> Result<Bytes, Box<Response>> {
+    c.map_err(|r| {
+        let status = r.status();
+        if status == StatusCode::PAYLOAD_TOO_LARGE {
+            Box::new(json_erro(status, &format!("corpo maior que {} MB", LIMITE_CORPO / 1024 / 1024)))
+        } else {
+            Box::new(json_erro(status, "corpo ilegível"))
+        }
+    })
+}
+
+async fn api_ingest(State(st): S, corpo: Result<Bytes, BytesRejection>) -> Response {
+    let corpo = match corpo_ou_erro(corpo) {
+        Ok(c) => c,
+        Err(r) => return *r,
+    };
     let p: dados::Ingest = match serde_json::from_slice(&corpo) {
         Ok(p) => p,
         Err(e) => return json_erro(StatusCode::BAD_REQUEST, &format!("JSON inválido: {e}")),
@@ -538,7 +589,8 @@ async fn api_ingest(State(st): S, corpo: Bytes) -> Response {
         Err(m) => return json_erro(StatusCode::INTERNAL_SERVER_ERROR, &m),
     };
     match dados::ingerir(&mut cli, &p).await {
-        Ok((f, x, b)) => axum::Json(json!({ "fluxos": f, "execucoes": x, "batimentos": b })).into_response(),
+        Ok(r) => axum::Json(json!({ "fluxos": r.fluxos, "execucoes": r.execucoes, "batimentos": r.batimentos, "ignoradas": r.ignoradas }))
+            .into_response(),
         Err(ErroIngest::Invalido(m)) => json_erro(StatusCode::BAD_REQUEST, &m),
         Err(ErroIngest::Banco(m)) => json_erro(StatusCode::INTERNAL_SERVER_ERROR, &m),
     }
@@ -568,7 +620,11 @@ struct Confirmacao {
     detalhe: String,
 }
 
-async fn api_confirmar(State(st): S, Path(id): Path<i64>, corpo: Bytes) -> Response {
+async fn api_confirmar(State(st): S, Path(id): Path<i64>, corpo: Result<Bytes, BytesRejection>) -> Response {
+    let corpo = match corpo_ou_erro(corpo) {
+        Ok(c) => c,
+        Err(r) => return *r,
+    };
     let c: Confirmacao = match serde_json::from_slice(&corpo) {
         Ok(c) => c,
         Err(e) => return json_erro(StatusCode::BAD_REQUEST, &format!("JSON inválido: {e}")),
