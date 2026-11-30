@@ -1,0 +1,5 @@
+.vercel
+.env*
+/target
+agente/target
+.logs/
