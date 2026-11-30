@@ -1,0 +1,521 @@
+//! Consultas e gravações. Todas recebem um cliente já obtido do pool.
+
+use chrono::{DateTime, Duration, NaiveDate, Utc};
+use chrono_tz::America::Sao_Paulo;
+use serde::Deserialize;
+use std::collections::HashMap;
+use tokio_postgres::{Client, Row};
+
+pub type Res<T> = Result<T, String>;
+
+fn e<E: std::fmt::Display>(err: E) -> String {
+    err.to_string()
+}
+
+// ---------- ingest ----------
+
+#[derive(Deserialize, Default)]
+pub struct Ingest {
+    #[serde(default)]
+    pub fluxos: Vec<FluxoIn>,
+    #[serde(default)]
+    pub execucoes: Vec<ExecIn>,
+    #[serde(default)]
+    pub batimentos: Vec<BatimentoIn>,
+}
+
+#[derive(Deserialize)]
+pub struct FluxoIn {
+    pub slug: String,
+    pub nome: String,
+    #[serde(default)]
+    pub projeto: String,
+    #[serde(default)]
+    pub agenda: String,
+    #[serde(default)]
+    pub comando: String,
+    #[serde(default)]
+    pub log_glob: String,
+}
+
+#[derive(Deserialize)]
+pub struct ExecIn {
+    pub chave: String,
+    pub fluxo: String,
+    pub inicio: DateTime<Utc>,
+    pub fim: Option<DateTime<Utc>>,
+    pub status: String,
+    pub codigo_saida: Option<i32>,
+    #[serde(default)]
+    pub log_final: String,
+    #[serde(default)]
+    pub arquivo: String,
+}
+
+#[derive(Deserialize)]
+pub struct BatimentoIn {
+    pub fluxo: String,
+    pub visto_em: DateTime<Utc>,
+}
+
+/// Erro de validação (400) ou de banco (500).
+pub enum ErroIngest {
+    Invalido(String),
+    Banco(String),
+}
+
+pub async fn ingerir(cli: &mut Client, p: &Ingest) -> Result<(usize, usize, usize), ErroIngest> {
+    for x in &p.execucoes {
+        if !["sucesso", "falha", "rodando", "pulada"].contains(&x.status.as_str()) {
+            return Err(ErroIngest::Invalido(format!("status inválido: {}", x.status)));
+        }
+        if x.chave.is_empty() {
+            return Err(ErroIngest::Invalido("chave vazia".into()));
+        }
+    }
+    if p.fluxos.iter().any(|f| f.slug.is_empty()) {
+        return Err(ErroIngest::Invalido("slug vazio".into()));
+    }
+    let b = |err: tokio_postgres::Error| ErroIngest::Banco(err.to_string());
+    let tx = cli.transaction().await.map_err(b)?;
+    for f in &p.fluxos {
+        tx.execute(
+            "INSERT INTO fluxos (slug, nome, projeto, agenda, comando, log_glob) VALUES ($1,$2,$3,$4,$5,$6)
+             ON CONFLICT (slug) DO UPDATE SET nome=$2, projeto=$3, agenda=$4, comando=$5, log_glob=$6, atualizado_em=now()",
+            &[&f.slug, &f.nome, &f.projeto, &f.agenda, &f.comando, &f.log_glob],
+        )
+        .await
+        .map_err(b)?;
+    }
+    for x in &p.execucoes {
+        let existe = tx.query_opt("SELECT 1 FROM fluxos WHERE slug=$1", &[&x.fluxo]).await.map_err(b)?;
+        if existe.is_none() {
+            return Err(ErroIngest::Invalido(format!("fluxo desconhecido: {}", x.fluxo)));
+        }
+        tx.execute(
+            "INSERT INTO execucoes (chave, fluxo, inicio, fim, status, codigo_saida, log_final, arquivo)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+             ON CONFLICT (chave) DO UPDATE SET fim=$4, status=$5, codigo_saida=$6, log_final=$7, arquivo=$8, inicio=$3",
+            &[&x.chave, &x.fluxo, &x.inicio, &x.fim, &x.status, &x.codigo_saida, &x.log_final, &x.arquivo],
+        )
+        .await
+        .map_err(b)?;
+    }
+    let mut bat = 0;
+    for x in &p.batimentos {
+        bat += tx
+            .execute(
+                "UPDATE fluxos SET ultimo_batimento = GREATEST(COALESCE(ultimo_batimento, $2), $2) WHERE slug=$1",
+                &[&x.fluxo, &x.visto_em],
+            )
+            .await
+            .map_err(b)? as usize;
+    }
+    tx.commit().await.map_err(b)?;
+    Ok((p.fluxos.len(), p.execucoes.len(), bat))
+}
+
+// ---------- agente ----------
+
+pub struct ComandoAgente {
+    pub id: i64,
+    pub fluxo: String,
+    pub acao: String,
+    pub criado_em: DateTime<Utc>,
+}
+
+pub async fn estado_agente(cli: &Client) -> Res<(Vec<String>, Vec<ComandoAgente>)> {
+    let pausados = cli
+        .query("SELECT slug FROM fluxos WHERE pausado ORDER BY slug", &[])
+        .await
+        .map_err(e)?
+        .iter()
+        .map(|r| r.get::<_, String>(0))
+        .collect();
+    let comandos = cli
+        .query("SELECT id, fluxo, acao, criado_em FROM comandos WHERE entregue_em IS NULL ORDER BY id", &[])
+        .await
+        .map_err(e)?
+        .iter()
+        .map(|r| ComandoAgente { id: r.get(0), fluxo: r.get(1), acao: r.get(2), criado_em: r.get(3) })
+        .collect();
+    Ok((pausados, comandos))
+}
+
+/// Marca entregue. `false` se o id não existe.
+pub async fn confirmar(cli: &Client, id: i64, ok: bool, detalhe: &str) -> Res<bool> {
+    let n = cli
+        .execute("UPDATE comandos SET entregue_em=now(), ok=$2, detalhe=$3 WHERE id=$1", &[&id, &ok, &detalhe])
+        .await
+        .map_err(e)?;
+    Ok(n > 0)
+}
+
+// ---------- painel: ações ----------
+
+pub async fn alternar_pausa(cli: &Client, slug: &str) -> Res<bool> {
+    Ok(cli.execute("UPDATE fluxos SET pausado = NOT pausado, atualizado_em=now() WHERE slug=$1", &[&slug]).await.map_err(e)? > 0)
+}
+
+pub async fn salvar_notas(cli: &Client, slug: &str, notas: &str) -> Res<bool> {
+    Ok(cli.execute("UPDATE fluxos SET notas=$2, atualizado_em=now() WHERE slug=$1", &[&slug, &notas]).await.map_err(e)? > 0)
+}
+
+pub enum Rodar {
+    Criado,
+    JaPendente,
+    SemFluxo,
+}
+
+pub async fn rodar_agora(cli: &Client, slug: &str) -> Res<Rodar> {
+    if cli.query_opt("SELECT 1 FROM fluxos WHERE slug=$1", &[&slug]).await.map_err(e)?.is_none() {
+        return Ok(Rodar::SemFluxo);
+    }
+    // O índice único parcial (um pendente por fluxo e ação) torna a recusa atômica.
+    let n = cli
+        .execute("INSERT INTO comandos (fluxo, acao) VALUES ($1, 'rodar_agora') ON CONFLICT DO NOTHING", &[&slug])
+        .await
+        .map_err(e)?;
+    Ok(if n > 0 { Rodar::Criado } else { Rodar::JaPendente })
+}
+
+// ---------- painel: leitura ----------
+
+pub struct Fluxo {
+    pub slug: String,
+    pub nome: String,
+    pub projeto: String,
+    pub agenda: String,
+    pub comando: String,
+    pub log_glob: String,
+    pub pausado: bool,
+    pub notas: String,
+    pub ultimo_batimento: Option<DateTime<Utc>>,
+}
+
+fn fluxo_de(r: &Row) -> Fluxo {
+    Fluxo {
+        slug: r.get("slug"),
+        nome: r.get("nome"),
+        projeto: r.get("projeto"),
+        agenda: r.get("agenda"),
+        comando: r.get("comando"),
+        log_glob: r.get("log_glob"),
+        pausado: r.get("pausado"),
+        notas: r.get("notas"),
+        ultimo_batimento: r.get("ultimo_batimento"),
+    }
+}
+
+pub async fn fluxo(cli: &Client, slug: &str) -> Res<Option<Fluxo>> {
+    Ok(cli.query_opt("SELECT * FROM fluxos WHERE slug=$1", &[&slug]).await.map_err(e)?.as_ref().map(fluxo_de))
+}
+
+pub struct ResumoFluxo {
+    pub fluxo: Fluxo,
+    pub ultimo_status: Option<String>,
+    pub ultimo_inicio: Option<DateTime<Utc>>,
+    pub ultima_duracao: Option<f64>,
+    pub ultimo_id: Option<i64>,
+    pub faixa: Vec<String>,
+}
+
+impl ResumoFluxo {
+    pub fn ultima_atividade(&self) -> Option<DateTime<Utc>> {
+        match (self.ultimo_inicio, self.fluxo.ultimo_batimento) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        }
+    }
+}
+
+pub async fn resumos(cli: &Client) -> Res<Vec<ResumoFluxo>> {
+    let rs = cli
+        .query(
+            "SELECT f.*, u.id AS ultimo_id, u.status AS ultimo_status, u.inicio AS ultimo_inicio,
+                    EXTRACT(EPOCH FROM (u.fim - u.inicio))::float8 AS ultima_duracao
+             FROM fluxos f
+             LEFT JOIN LATERAL (SELECT * FROM execucoes x WHERE x.fluxo=f.slug ORDER BY inicio DESC LIMIT 1) u ON true
+             ORDER BY f.projeto, f.slug",
+            &[],
+        )
+        .await
+        .map_err(e)?;
+    let faixas = cli
+        .query(
+            "SELECT fluxo, status FROM (
+               SELECT fluxo, status, inicio, row_number() OVER (PARTITION BY fluxo ORDER BY inicio DESC) AS n FROM execucoes
+             ) t WHERE n <= 14 ORDER BY fluxo, inicio",
+            &[],
+        )
+        .await
+        .map_err(e)?;
+    let mut mapa: HashMap<String, Vec<String>> = HashMap::new();
+    for r in &faixas {
+        mapa.entry(r.get(0)).or_default().push(r.get(1));
+    }
+    Ok(rs
+        .iter()
+        .map(|r| {
+            let f = fluxo_de(r);
+            let faixa = mapa.remove(&f.slug).unwrap_or_default();
+            ResumoFluxo {
+                ultimo_status: r.get("ultimo_status"),
+                ultimo_inicio: r.get("ultimo_inicio"),
+                ultima_duracao: r.get("ultima_duracao"),
+                ultimo_id: r.get("ultimo_id"),
+                fluxo: f,
+                faixa,
+            }
+        })
+        .collect())
+}
+
+pub struct Kpis {
+    pub execucoes_24h: i64,
+    pub falhas_24h: i64,
+    pub taxa_7d: Option<f64>,
+}
+
+pub async fn kpis(cli: &Client) -> Res<Kpis> {
+    let r = cli
+        .query_one(
+            "SELECT count(*) FILTER (WHERE inicio > now() - interval '24 hours'),
+                    count(*) FILTER (WHERE inicio > now() - interval '24 hours' AND status='falha'),
+                    count(*) FILTER (WHERE inicio > now() - interval '7 days' AND status='sucesso'),
+                    count(*) FILTER (WHERE inicio > now() - interval '7 days' AND status IN ('sucesso','falha'))
+             FROM execucoes",
+            &[],
+        )
+        .await
+        .map_err(e)?;
+    let (s, t): (i64, i64) = (r.get(2), r.get(3));
+    Ok(Kpis { execucoes_24h: r.get(0), falhas_24h: r.get(1), taxa_7d: (t > 0).then(|| s as f64 * 100.0 / t as f64) })
+}
+
+pub struct ExecLinha {
+    pub id: i64,
+    pub inicio: DateTime<Utc>,
+    pub fim: Option<DateTime<Utc>>,
+    pub status: String,
+    pub codigo_saida: Option<i32>,
+    pub duracao: Option<f64>,
+}
+
+fn exec_linha(r: &Row) -> ExecLinha {
+    ExecLinha {
+        id: r.get("id"),
+        inicio: r.get("inicio"),
+        fim: r.get("fim"),
+        status: r.get("status"),
+        codigo_saida: r.get("codigo_saida"),
+        duracao: r.get("duracao"),
+    }
+}
+
+const COLS_LINHA: &str = "id, inicio, fim, status, codigo_saida, EXTRACT(EPOCH FROM (fim - inicio))::float8 AS duracao";
+
+pub const POR_PAGINA: i64 = 50;
+
+/// Execuções do fluxo, mais recentes primeiro; devolve também o total.
+pub async fn execucoes_do_fluxo(cli: &Client, slug: &str, pagina: i64) -> Res<(Vec<ExecLinha>, i64)> {
+    let off = (pagina.max(1) - 1) * POR_PAGINA;
+    let rs = cli
+        .query(
+            &format!("SELECT {COLS_LINHA} FROM execucoes WHERE fluxo=$1 ORDER BY inicio DESC LIMIT $2 OFFSET $3"),
+            &[&slug, &POR_PAGINA, &off],
+        )
+        .await
+        .map_err(e)?;
+    let total: i64 = cli.query_one("SELECT count(*) FROM execucoes WHERE fluxo=$1", &[&slug]).await.map_err(e)?.get(0);
+    Ok((rs.iter().map(exec_linha).collect(), total))
+}
+
+/// Últimas 30 execuções em ordem cronológica (para o gráfico de duração).
+pub async fn ultimas_30(cli: &Client, slug: &str) -> Res<Vec<ExecLinha>> {
+    let mut v: Vec<ExecLinha> = cli
+        .query(
+            &format!("SELECT {COLS_LINHA} FROM execucoes WHERE fluxo=$1 ORDER BY inicio DESC LIMIT 30"),
+            &[&slug],
+        )
+        .await
+        .map_err(e)?
+        .iter()
+        .map(exec_linha)
+        .collect();
+    v.reverse();
+    Ok(v)
+}
+
+pub struct ExecDetalhe {
+    pub id: i64,
+    pub chave: String,
+    pub fluxo: String,
+    pub fluxo_nome: String,
+    pub inicio: DateTime<Utc>,
+    pub fim: Option<DateTime<Utc>>,
+    pub status: String,
+    pub codigo_saida: Option<i32>,
+    pub duracao: Option<f64>,
+    pub log_final: String,
+    pub arquivo: String,
+}
+
+pub async fn execucao(cli: &Client, id: i64) -> Res<Option<ExecDetalhe>> {
+    Ok(cli
+        .query_opt(
+            "SELECT x.id, x.chave, x.fluxo, f.nome AS fluxo_nome, x.inicio, x.fim, x.status, x.codigo_saida,
+                    EXTRACT(EPOCH FROM (x.fim - x.inicio))::float8 AS duracao, x.log_final, x.arquivo
+             FROM execucoes x JOIN fluxos f ON f.slug=x.fluxo WHERE x.id=$1",
+            &[&id],
+        )
+        .await
+        .map_err(e)?
+        .map(|r| ExecDetalhe {
+            id: r.get("id"),
+            chave: r.get("chave"),
+            fluxo: r.get("fluxo"),
+            fluxo_nome: r.get("fluxo_nome"),
+            inicio: r.get("inicio"),
+            fim: r.get("fim"),
+            status: r.get("status"),
+            codigo_saida: r.get("codigo_saida"),
+            duracao: r.get("duracao"),
+            log_final: r.get("log_final"),
+            arquivo: r.get("arquivo"),
+        }))
+}
+
+pub struct ComandoLinha {
+    pub id: i64,
+    pub fluxo: String,
+    pub acao: String,
+    pub criado_em: DateTime<Utc>,
+    pub entregue_em: Option<DateTime<Utc>>,
+    pub ok: Option<bool>,
+    pub detalhe: Option<String>,
+    pub criado_por: String,
+}
+
+pub async fn comandos(cli: &Client) -> Res<Vec<ComandoLinha>> {
+    Ok(cli
+        .query("SELECT * FROM comandos ORDER BY id DESC LIMIT 200", &[])
+        .await
+        .map_err(e)?
+        .iter()
+        .map(|r| ComandoLinha {
+            id: r.get("id"),
+            fluxo: r.get("fluxo"),
+            acao: r.get("acao"),
+            criado_em: r.get("criado_em"),
+            entregue_em: r.get("entregue_em"),
+            ok: r.get("ok"),
+            detalhe: r.get("detalhe"),
+            criado_por: r.get("criado_por"),
+        })
+        .collect())
+}
+
+pub async fn comando_pendente(cli: &Client, slug: &str) -> Res<bool> {
+    Ok(cli
+        .query_opt("SELECT 1 FROM comandos WHERE fluxo=$1 AND acao='rodar_agora' AND entregue_em IS NULL", &[&slug])
+        .await
+        .map_err(e)?
+        .is_some())
+}
+
+// ---------- séries (30 dias, dias em São Paulo) ----------
+
+/// Últimos 30 dias (hoje incluído), do mais antigo ao mais novo.
+pub fn ultimos_30_dias(agora: DateTime<Utc>) -> Vec<NaiveDate> {
+    let hoje = agora.with_timezone(&Sao_Paulo).date_naive();
+    (0..30).rev().map(|i| hoje - Duration::days(i)).collect()
+}
+
+const DIA_SP: &str = "(inicio AT TIME ZONE 'America/Sao_Paulo')::date";
+
+/// Contagens por dia e status; `slug` opcional restringe a um fluxo.
+pub async fn por_dia(cli: &Client, slug: Option<&str>) -> Res<HashMap<(NaiveDate, String), i64>> {
+    let rs = cli
+        .query(
+            &format!(
+                "SELECT {DIA_SP} AS dia, status, count(*) FROM execucoes
+                 WHERE inicio > now() - interval '31 days' AND ($1::text IS NULL OR fluxo=$1)
+                 GROUP BY 1, 2"
+            ),
+            &[&slug],
+        )
+        .await
+        .map_err(e)?;
+    Ok(rs.iter().map(|r| ((r.get(0), r.get(1)), r.get(2))).collect())
+}
+
+pub struct TaxaProjeto {
+    pub projeto: String,
+    pub sucesso: i64,
+    pub falha: i64,
+}
+
+pub async fn taxa_por_projeto(cli: &Client) -> Res<Vec<TaxaProjeto>> {
+    Ok(cli
+        .query(
+            "SELECT f.projeto, count(*) FILTER (WHERE x.status='sucesso'), count(*) FILTER (WHERE x.status='falha')
+             FROM execucoes x JOIN fluxos f ON f.slug=x.fluxo
+             WHERE x.inicio > now() - interval '30 days' GROUP BY f.projeto ORDER BY f.projeto",
+            &[],
+        )
+        .await
+        .map_err(e)?
+        .iter()
+        .map(|r| TaxaProjeto { projeto: r.get(0), sucesso: r.get(1), falha: r.get(2) })
+        .collect())
+}
+
+pub async fn ranking_falhas(cli: &Client) -> Res<Vec<(String, i64)>> {
+    Ok(cli
+        .query(
+            "SELECT fluxo, count(*) AS n FROM execucoes WHERE status='falha' AND inicio > now() - interval '30 days'
+             GROUP BY fluxo ORDER BY n DESC, fluxo LIMIT 15",
+            &[],
+        )
+        .await
+        .map_err(e)?
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect())
+}
+
+pub async fn duracao_media(cli: &Client) -> Res<Vec<(String, f64)>> {
+    Ok(cli
+        .query(
+            "SELECT fluxo, avg(EXTRACT(EPOCH FROM (fim - inicio)))::float8 AS media FROM execucoes
+             WHERE fim IS NOT NULL AND inicio > now() - interval '30 days' GROUP BY fluxo ORDER BY media DESC LIMIT 20",
+            &[],
+        )
+        .await
+        .map_err(e)?
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect())
+}
+
+/// Falhas por dia da semana (0 = domingo) e hora em São Paulo, 30 dias.
+pub async fn calor_falhas(cli: &Client) -> Res<[[i64; 24]; 7]> {
+    let rs = cli
+        .query(
+            "SELECT EXTRACT(DOW FROM inicio AT TIME ZONE 'America/Sao_Paulo')::int,
+                    EXTRACT(HOUR FROM inicio AT TIME ZONE 'America/Sao_Paulo')::int, count(*)
+             FROM execucoes WHERE status='falha' AND inicio > now() - interval '30 days' GROUP BY 1, 2",
+            &[],
+        )
+        .await
+        .map_err(e)?;
+    let mut m = [[0i64; 24]; 7];
+    for r in &rs {
+        let (d, h, n): (i32, i32, i64) = (r.get(0), r.get(1), r.get(2));
+        if (0..7).contains(&d) && (0..24).contains(&h) {
+            m[d as usize][h as usize] = n;
+        }
+    }
+    Ok(m)
+}
