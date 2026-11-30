@@ -3,3 +3,4 @@
 /target
 agente/target
 .logs/
+.logs-deploy.txt
