@@ -4,6 +4,7 @@ token = "TROCAR"
 
 [[fluxo]]
 slug = "axapps-diario"
+descricao = "Checagem diária da AxApps às 9h (Claude, só leitura): confere o site, lê Instagram e anúncios pelo Chrome da AxApps (posts de ontem, comentários, DMs, números) e grava o diário do dia em ops/diario."
 nome = "AxApps diário"
 projeto = "axapps"
 agenda = "0 9 * * *"
@@ -13,6 +14,7 @@ tipo = "marcadores"
 
 [[fluxo]]
 slug = "axapps-semanal"
+descricao = "Planejamento semanal de conteúdo da AxApps (segunda 8h, Claude): produz e agenda 3 posts e 1 Reels para a semana seguinte, repetindo o formato que teve mais alcance."
 nome = "AxApps semanal"
 projeto = "axapps"
 agenda = "0 8 * * 1"
@@ -22,6 +24,7 @@ tipo = "marcadores"
 
 [[fluxo]]
 slug = "axapps-social"
+descricao = "Rodada de mídias sociais da AxApps (dias úteis 10h30, Claude): segue perfis da fila e faz a interação diária do @axapps.br pelo Chrome, seguindo o manual social-axapps."
 nome = "AxApps social"
 projeto = "axapps"
 agenda = "30 10 * * 1-5"
@@ -31,6 +34,7 @@ tipo = "marcadores"
 
 [[fluxo]]
 slug = "axapps-engajamento"
+descricao = "Engajamento da AxApps no Instagram (dias úteis 14h, Claude): separa até 3 notícias de segurança das últimas 48 h e comenta/engaja em páginas do nicho, sem repetir o dia anterior."
 nome = "AxApps engajamento"
 projeto = "axapps"
 agenda = "0 14 * * 1-5"
@@ -40,6 +44,7 @@ tipo = "marcadores"
 
 [[fluxo]]
 slug = "axapps-atendente"
+descricao = "Lia, a atendente da AxApps no WhatsApp Web (a cada 5 min): lê conversas, responde leads, envia lembretes e chama o Cristian quando precisa. Monitorado pelo batimento do log."
 nome = "AxApps atendente"
 projeto = "axapps"
 agenda = "*/5 * * * *"
@@ -49,6 +54,7 @@ tipo = "batimento"
 
 [[fluxo]]
 slug = "axapps-pesquisa"
+descricao = "Pesquisa dos leads (dias úteis 8h10): estuda o negócio dos próximos 40 leads da fila e de quem já respondeu, antes da primeira mensagem da Lia."
 nome = "AxApps pesquisa"
 projeto = "axapps"
 agenda = "10 8 * * 1-5"
@@ -58,6 +64,7 @@ tipo = "batimento"
 
 [[fluxo]]
 slug = "axapps-video"
+descricao = "Vídeos personalizados para leads (de 2 em 2 h, 8h às 20h): mapeia os interessados e gera até 4 vídeos por dia para quem ainda não tem. Não envia nada."
 nome = "AxApps vídeo"
 projeto = "axapps"
 agenda = "0 8-20/2 * * *"
@@ -67,6 +74,7 @@ tipo = "batimento"
 
 [[fluxo]]
 slug = "canal-diario"
+descricao = "Episódio diário do Quem Deu o Nome (20h): pauta, roteiro, checagem, voz, render e agendamento no YouTube para as 12h do dia seguinte."
 nome = "Canal diário"
 projeto = "canal-animado"
 agenda = "0 20 * * *"
@@ -76,6 +84,7 @@ tipo = "marcadores"
 
 [[fluxo]]
 slug = "canal-semanal"
+descricao = "Métricas semanais do canal (segunda 8h): coleta views, retenção e likes dos vídeos com mais de 48 h e atualiza docs/APRENDIZADOS.md com a análise."
 nome = "Canal semanal"
 projeto = "canal-animado"
 agenda = "0 8 * * 1"
@@ -85,6 +94,7 @@ tipo = "marcadores"
 
 [[fluxo]]
 slug = "canal-instagram"
+descricao = "Publica no Instagram (Reels) os episódios cujo YouTube já saiu (12h05)."
 nome = "Canal Instagram"
 projeto = "canal-animado"
 agenda = "5 12 * * *"
@@ -94,6 +104,7 @@ tipo = "marcadores"
 
 [[fluxo]]
 slug = "canal-tiktok"
+descricao = "Envia ao TikTok os episódios já publicados no YouTube (12h10). Hoje cai como rascunho no app: o dono publica com um toque."
 nome = "Canal TikTok"
 projeto = "canal-animado"
 agenda = "10 12 * * *"
@@ -103,6 +114,7 @@ tipo = "marcadores"
 
 [[fluxo]]
 slug = "canal-carrossel"
+descricao = "Carrossel \"Você sabia?\" no Instagram sobre o episódio do dia (18h): gera os slides, hospeda no site e publica."
 nome = "Canal carrossel"
 projeto = "canal-animado"
 agenda = "0 18 * * *"
@@ -112,6 +124,7 @@ tipo = "marcadores"
 
 [[fluxo]]
 slug = "canal-compilado"
+descricao = "Compilado semanal (domingo 9h): junta os Shorts dos últimos 7 dias num vídeo horizontal e agenda no YouTube (precisa de 3+ episódios)."
 nome = "Canal compilado"
 projeto = "canal-animado"
 agenda = "0 9 * * 0"
@@ -122,6 +135,7 @@ limite_horas = 6
 
 [[fluxo]]
 slug = "canal-ig-respostas"
+descricao = "Responde pela API oficial os comentários novos nos nossos posts do Instagram, na voz do Tio Bené (9h às 21h, de 2 em 2 h)."
 nome = "Canal respostas do Instagram"
 projeto = "canal-animado"
 agenda = "0 9,11,13,15,17,19,21 * * *"
@@ -131,6 +145,7 @@ tipo = "marcadores"
 
 [[fluxo]]
 slug = "canal-ig-lista"
+descricao = "Lista diária (9h30) de 10 posts do nicho com comentário sugerido, para o dono interagir à mão. Só lê, não interage."
 nome = "Canal lista do Instagram"
 projeto = "canal-animado"
 agenda = "30 9 * * *"
