@@ -1,0 +1,139 @@
+# Config do agente Tower. Copie para ~/.config/tower/agent.toml e troque url e token.
+url = "https://tower.example.vercel.app"
+token = "TROCAR"
+
+[[fluxo]]
+slug = "axapps-diario"
+nome = "AxApps diário"
+projeto = "axapps"
+agenda = "0 9 * * *"
+comando = "/home/usuario/axapps/ops/cron/rodar.sh diario"
+log_glob = "/home/usuario/axapps/ops/cron/logs/*-diario.log"
+tipo = "marcadores"
+
+[[fluxo]]
+slug = "axapps-semanal"
+nome = "AxApps semanal"
+projeto = "axapps"
+agenda = "0 8 * * 1"
+comando = "/home/usuario/axapps/ops/cron/rodar.sh semanal"
+log_glob = "/home/usuario/axapps/ops/cron/logs/*-semanal.log"
+tipo = "marcadores"
+
+[[fluxo]]
+slug = "axapps-social"
+nome = "AxApps social"
+projeto = "axapps"
+agenda = "30 10 * * 1-5"
+comando = "/home/usuario/axapps/ops/cron/rodar.sh social"
+log_glob = "/home/usuario/axapps/ops/cron/logs/*-social.log"
+tipo = "marcadores"
+
+[[fluxo]]
+slug = "axapps-engajamento"
+nome = "AxApps engajamento"
+projeto = "axapps"
+agenda = "0 14 * * 1-5"
+comando = "/home/usuario/axapps/ops/cron/rodar.sh engajamento"
+log_glob = "/home/usuario/axapps/ops/cron/logs/*-engajamento.log"
+tipo = "marcadores"
+
+[[fluxo]]
+slug = "axapps-atendente"
+nome = "AxApps atendente"
+projeto = "axapps"
+agenda = "*/5 * * * *"
+comando = "cd /home/usuario/axapps && PATH=/home/usuario/.local/bin:/usr/local/bin:/usr/bin:/bin node scripts/atendente/motor.js >> ops/cron/logs/atendente-cron.log 2>&1"
+log_glob = "/home/usuario/axapps/ops/cron/logs/atendente-cron.log"
+tipo = "batimento"
+
+[[fluxo]]
+slug = "axapps-pesquisa"
+nome = "AxApps pesquisa"
+projeto = "axapps"
+agenda = "10 8 * * 1-5"
+comando = "cd /home/usuario/axapps && PATH=/home/usuario/.local/bin:/usr/local/bin:/usr/bin:/bin node scripts/atendente/pesquisar.js --n 40 >> ops/cron/logs/$(date +%F)-pesquisa.log 2>&1"
+log_glob = "/home/usuario/axapps/ops/cron/logs/*-pesquisa.log"
+tipo = "batimento"
+
+[[fluxo]]
+slug = "axapps-video"
+nome = "AxApps vídeo"
+projeto = "axapps"
+agenda = "0 8-20/2 * * *"
+comando = "cd /home/usuario/axapps && flock -n /tmp/axapps-video-fila.lock sh -c 'node scripts/atendente/interessados.js >/dev/null && node scripts/video-lead/fila.js' >> ops/cron/logs/$(date +%F)-video.log 2>&1"
+log_glob = "/home/usuario/axapps/ops/cron/logs/*-video.log"
+tipo = "batimento"
+
+[[fluxo]]
+slug = "canal-diario"
+nome = "Canal diário"
+projeto = "canal-animado"
+agenda = "0 20 * * *"
+comando = "/home/usuario/canal-animado/ops/rodar.sh diario"
+log_glob = "/home/usuario/canal-animado/.logs/rotina-*-diario.log"
+tipo = "marcadores"
+
+[[fluxo]]
+slug = "canal-semanal"
+nome = "Canal semanal"
+projeto = "canal-animado"
+agenda = "0 8 * * 1"
+comando = "/home/usuario/canal-animado/ops/rodar.sh semanal"
+log_glob = "/home/usuario/canal-animado/.logs/rotina-*-semanal.log"
+tipo = "marcadores"
+
+[[fluxo]]
+slug = "canal-instagram"
+nome = "Canal Instagram"
+projeto = "canal-animado"
+agenda = "5 12 * * *"
+comando = "/home/usuario/canal-animado/ops/rodar.sh instagram"
+log_glob = "/home/usuario/canal-animado/.logs/rotina-*-instagram.log"
+tipo = "marcadores"
+
+[[fluxo]]
+slug = "canal-tiktok"
+nome = "Canal TikTok"
+projeto = "canal-animado"
+agenda = "10 12 * * *"
+comando = "/home/usuario/canal-animado/ops/rodar.sh tiktok"
+log_glob = "/home/usuario/canal-animado/.logs/rotina-*-tiktok.log"
+tipo = "marcadores"
+
+[[fluxo]]
+slug = "canal-carrossel"
+nome = "Canal carrossel"
+projeto = "canal-animado"
+agenda = "0 18 * * *"
+comando = "/home/usuario/canal-animado/ops/rodar.sh carrossel"
+log_glob = "/home/usuario/canal-animado/.logs/rotina-*-carrossel.log"
+tipo = "marcadores"
+
+[[fluxo]]
+slug = "canal-compilado"
+nome = "Canal compilado"
+projeto = "canal-animado"
+agenda = "0 9 * * 0"
+comando = "/home/usuario/canal-animado/ops/rodar.sh compilado"
+log_glob = "/home/usuario/canal-animado/.logs/rotina-*-compilado.log"
+tipo = "marcadores"
+limite_horas = 6
+
+[[fluxo]]
+slug = "canal-ig-respostas"
+nome = "Canal respostas do Instagram"
+projeto = "canal-animado"
+agenda = "0 9,11,13,15,17,19,21 * * *"
+comando = "/home/usuario/canal-animado/ops/rodar.sh ig_respostas"
+log_glob = "/home/usuario/canal-animado/.logs/rotina-*-ig_respostas.log"
+tipo = "marcadores"
+
+[[fluxo]]
+slug = "canal-ig-lista"
+nome = "Canal lista do Instagram"
+projeto = "canal-animado"
+agenda = "30 9 * * *"
+comando = "/home/usuario/canal-animado/ops/rodar.sh ig_lista"
+log_glob = "/home/usuario/canal-animado/.logs/rotina-*-ig_lista.log"
+tipo = "marcadores"
