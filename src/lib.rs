@@ -7,6 +7,7 @@ pub mod dados;
 pub mod db;
 pub mod estilo;
 pub mod svg;
+pub mod tempo;
 pub mod web;
 
 pub use web::{Estado, router};

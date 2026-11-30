@@ -228,7 +228,7 @@ async fn fluxo_recem_criado_nao_aparece_atrasado() {
     f["nome"] = json!(format!("NOVO-{s}"));
     ingest(&app, json!({ "fluxos": [f] })).await;
     let r = chamar(&app, "GET", "/", None, Some(&cookie_valido()), None).await;
-    let linha = r.corpo.split("<tr>").find(|t| t.contains(&format!("NOVO-{s}"))).expect("linha do fluxo");
+    let linha = r.corpo.split("<article").find(|t| t.contains(&format!("NOVO-{s}"))).expect("linha do fluxo");
     assert!(!linha.contains("atrasado"));
 }
 
@@ -237,10 +237,9 @@ async fn ingest_grava_e_atualiza_descricao_e_ausente_preserva() {
     let Some(u) = url() else { return };
     let (app, db, s) = (app(&u), direto(&u).await, sufixo());
     let slug = format!("desc-{s}");
-    let lê = |db: &tokio_postgres::Client, slug: String| {
-        let db = db.query_one("SELECT descricao FROM fluxos WHERE slug=$1", &[&slug]);
-        async move { db.await.unwrap().get::<_, String>(0) }
-    };
+    async fn lê(db: &tokio_postgres::Client, slug: String) -> String {
+        db.query_one("SELECT descricao FROM fluxos WHERE slug=$1", &[&slug]).await.unwrap().get::<_, String>(0)
+    }
     let mut f = fluxo_json(&slug);
     f["descricao"] = json!("Faz a coisa <b>toda</b> dia.");
     assert_eq!(ingest(&app, json!({ "fluxos": [f] })).await.status, 200);
@@ -271,4 +270,20 @@ async fn ingest_grava_e_atualiza_descricao_e_ausente_preserva() {
     let r = chamar(&app, "GET", "/", None, Some(&c), None).await;
     assert_eq!(r.status, 200);
     assert!(!r.corpo.contains("<script"));
+}
+
+#[tokio::test]
+async fn rodar_agora_tem_pagina_de_confirmacao_get_sem_efeito() {
+    let Some(u) = url() else { return };
+    let (app, db, s) = (app(&u), direto(&u).await, sufixo());
+    let slug = format!("conf-{s}");
+    ingest(&app, json!({ "fluxos": [fluxo_json(&slug)] })).await;
+    let ck = cookie_valido();
+    let r = chamar(&app, "GET", &format!("/fluxos/{slug}/rodar"), None, Some(&ck), None).await;
+    assert_eq!(r.status, 200);
+    assert!(r.corpo.contains(&format!("action=\"/fluxos/{slug}/rodar\"")) && r.corpo.contains("method=\"post\""));
+    let n: i64 = db.query_one("SELECT count(*) FROM comandos WHERE fluxo=$1", &[&slug]).await.unwrap().get(0);
+    assert_eq!(n, 0, "o GET não pode enfileirar nada");
+    assert_eq!(chamar(&app, "GET", "/fluxos/nao-existe-x/rodar", None, Some(&ck), None).await.status, 404);
+    assert_eq!(chamar(&app, "GET", &format!("/fluxos/{slug}/rodar"), None, None, None).await.status, 303);
 }

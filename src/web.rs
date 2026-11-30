@@ -1,7 +1,7 @@
 //! Roteador axum: guarda de autenticação, API do agente e telas HTML (maud).
 
 use crate::dados::{self, ErroIngest, Rodar};
-use crate::{agenda, auth, config::Config, db::Db, estilo::CSS, svg};
+use crate::{agenda, auth, config::Config, db::Db, estilo::CSS, svg, tempo};
 use axum::{
     Form, Router,
     body::Bytes,
@@ -45,7 +45,7 @@ pub fn router(estado: Arc<Estado>) -> Router {
         .route("/sair", post(sair))
         .route("/fluxos/{slug}", get(fluxo_pagina))
         .route("/fluxos/{slug}/pausar", post(pausar))
-        .route("/fluxos/{slug}/rodar", post(rodar))
+        .route("/fluxos/{slug}/rodar", get(rodar_confirma).post(rodar))
         .route("/fluxos/{slug}/notas", post(notas))
         .route("/execucoes/{id}", get(execucao_pagina))
         .route("/analises", get(analises))
@@ -129,48 +129,117 @@ pub fn url_seg(s: &str) -> String {
     o
 }
 
-fn fmt_dt(d: DateTime<Utc>) -> String {
-    d.with_timezone(&Sao_Paulo).format("%d/%m %H:%M").to_string()
-}
-
-fn fmt_dt_opt(d: Option<DateTime<Utc>>) -> String {
-    d.map(fmt_dt).unwrap_or_else(|| "-".into())
-}
-
 fn fmt_dur(d: Option<f64>) -> String {
     d.map(svg::formatar_dur).unwrap_or_else(|| "-".into())
 }
 
-fn selo_status(st: Option<&str>) -> Markup {
-    match st {
-        Some(s) => html! { span class=(format!("selo s-{s}")) { (s) } },
-        None => html! { span class="mudo" { "sem execuções" } },
+/// `<time>` com o tempo relativo e a data exata no `title`.
+fn quando(d: DateTime<Utc>, agora: DateTime<Utc>) -> Markup {
+    html! { time datetime=(d.to_rfc3339()) title=(tempo::exato(d)) { (tempo::relativo(d, agora)) } }
+}
+
+fn quando_opt(d: Option<DateTime<Utc>>, agora: DateTime<Utc>) -> Markup {
+    match d {
+        Some(d) => quando(d, agora),
+        None => html! { "-" },
+    }
+}
+
+/// Ícone de 12x12 que acompanha a cor: o estado nunca depende só do matiz.
+fn icone(estado: &str) -> Markup {
+    let formas = match estado {
+        "sucesso" => r#"<circle cx="6" cy="6" r="5"/><path d="M3.6 6.2l1.7 1.7 3.1-3.5"/>"#,
+        "falha" => r#"<rect x="1" y="1" width="10" height="10" rx="2.5"/><path d="M4.2 4.2l3.6 3.6M7.8 4.2L4.2 7.8"/>"#,
+        "rodando" => r#"<circle cx="6" cy="6" r="5"/><path d="M4.8 3.8L8.2 6 4.8 8.2z"/>"#,
+        "pulada" => r#"<circle cx="6" cy="6" r="5"/><path d="M3.7 6h4.6"/>"#,
+        "atrasado" => r#"<circle cx="6" cy="6" r="5"/><path d="M6 3.2V6l2 1.3"/>"#,
+        "pausado" => r#"<circle cx="6" cy="6" r="5"/><path d="M4.6 3.9v4.2M7.4 3.9v4.2"/>"#,
+        "pendente" => r#"<circle cx="6" cy="6" r="5"/><path d="M3.4 6h.01M6 6h.01M8.6 6h.01"/>"#,
+        _ => r#"<circle cx="6" cy="6" r="5" stroke-dasharray="2 2"/>"#,
+    };
+    html! {
+        svg class="ic" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" {
+            (PreEscaped(formas))
+        }
+    }
+}
+
+fn rotulo_status(s: &str) -> &'static str {
+    match s {
+        "sucesso" => "Sucesso",
+        "falha" => "Falha",
+        "rodando" => "Rodando",
+        "pulada" => "Pulada",
+        "atrasado" => "Atrasado",
+        "pausado" => "Pausado",
+        "pendente" => "Pendente",
+        _ => "Sem execuções",
+    }
+}
+
+fn pilula(estado: &str) -> Markup {
+    html! { span class=(format!("pilula p-{estado}")) { (icone(estado)) (rotulo_status(estado)) } }
+}
+
+fn pilula_status(st: Option<&str>) -> Markup {
+    pilula(st.unwrap_or("vazio"))
+}
+
+/// Ícones de 24x24 da navegação (traço, herdam a cor do texto).
+fn icone_nav(nome: &str) -> Markup {
+    let formas = match nome {
+        "geral" => r#"<rect x="3" y="3" width="7.5" height="7.5" rx="1.8"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.8"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.8"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.8"/>"#,
+        "analises" => r#"<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>"#,
+        "comandos" => r#"<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M7.5 9.5l3 2.5-3 2.5M13 15h4"/>"#,
+        _ => r#"<path d="M14 4h4a2 2 0 012 2v12a2 2 0 01-2 2h-4M10 16l-4-4 4-4M6 12h10"/>"#,
+    };
+    html! {
+        svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" {
+            (PreEscaped(formas))
+        }
+    }
+}
+
+const LOGO: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5v17M8.5 20.5h7M8.5 9.5L12 3.5l3.5 6M6.5 16L12 9l5.5 7"/></svg>"#;
+
+const FAVICON: &str = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%233358d4'/%3E%3Cpath d='M16 6v20M11.5 26h9M11.5 13L16 6l4.5 7M9 21l7-9 7 9' fill='none' stroke='white' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E";
+
+fn cabeca(titulo: &str, refresh: bool) -> Markup {
+    html! {
+        meta charset="utf-8";
+        meta name="viewport" content="width=device-width, initial-scale=1";
+        meta name="color-scheme" content="light dark";
+        @if refresh { meta http-equiv="refresh" content="60"; }
+        link rel="icon" href=(FAVICON);
+        title { (titulo) " - Tower" }
+        style { (PreEscaped(CSS)) }
     }
 }
 
 fn pagina(titulo: &str, ativo: &str, refresh: bool, corpo: Markup) -> Markup {
-    let item = |href: &str, nome: &str| {
-        html! { a href=(href) class=(if ativo == href { "ativo" } else { "" }) { (nome) } }
+    let item = |href: &str, icone: &str, nome: &str| {
+        html! {
+            @if ativo == href {
+                a class="nav" href=(href) aria-current="page" { (icone_nav(icone)) (nome) }
+            } @else {
+                a class="nav" href=(href) { (icone_nav(icone)) (nome) }
+            }
+        }
     };
     html! {
         (DOCTYPE)
         html lang="pt-BR" {
-            head {
-                meta charset="utf-8";
-                meta name="viewport" content="width=device-width, initial-scale=1";
-                @if refresh { meta http-equiv="refresh" content="60"; }
-                title { (titulo) " - Tower" }
-                style { (PreEscaped(CSS)) }
-            }
+            head { (cabeca(titulo, refresh)) }
             body {
-                header {
-                    strong { "Tower" }
-                    nav {
-                        (item("/", "Visão geral")) (item("/analises", "Análises")) (item("/comandos", "Comandos"))
-                        form method="post" action="/sair" { button type="submit" class="link" { "Sair" } }
+                a class="pular" href="#conteudo" { "Ir para o conteúdo" }
+                aside class="lateral" {
+                    a class="marca" href="/" aria-label="Tower, visão geral" { span class="logo" { (PreEscaped(LOGO)) } "Tower" }
+                    nav aria-label="Principal" {
+                        (item("/", "geral", "Visão geral")) (item("/analises", "analises", "Análises")) (item("/comandos", "comandos", "Comandos"))
                     }
+                    form class="sair" method="post" action="/sair" { button type="submit" { (icone_nav("sair")) "Sair" } }
                 }
-                main { (corpo) }
+                main id="conteudo" class="conteudo" { (corpo) }
             }
         }
     }
@@ -180,8 +249,20 @@ fn svg_html(s: String) -> Markup {
     PreEscaped(s)
 }
 
+/// Bloco de gráfico: rola só por dentro quando a tela é estreita.
+fn grafico(s: String) -> Markup {
+    html! { div class="rolagem" tabindex="0" role="group" aria-label="Gráfico (role para ver tudo)" { (svg_html(s)) } }
+}
+
+fn legenda(itens: &[(&str, &str)]) -> Markup {
+    html! { ul class="legenda" { @for (classe, nome) in itens { li { i class=(classe) {} (nome) } } } }
+}
+
 fn pagina_erro(status: StatusCode, msg: &str) -> Response {
-    let corpo = html! { h1 { (status.as_u16()) } p { (msg) } p { a href="/" { "Voltar ao início" } } };
+    let corpo = html! {
+        div class="cab" { h1 { (status.as_u16()) } p { (msg) } }
+        p { a class="botao" href="/" { "Voltar à visão geral" } }
+    };
     (status, pagina("Erro", "", false, corpo)).into_response()
 }
 
@@ -222,19 +303,18 @@ fn tela_login(erro: bool) -> Markup {
     html! {
         (DOCTYPE)
         html lang="pt-BR" {
-            head {
-                meta charset="utf-8";
-                meta name="viewport" content="width=device-width, initial-scale=1";
-                title { "Entrar - Tower" }
-                style { (PreEscaped(CSS)) }
-            }
+            head { (cabeca("Entrar", false)) }
             body {
-                div class="login" {
-                    h1 { "Tower" }
-                    @if erro { p class="aviso" { "Senha incorreta." } }
-                    form method="post" action="/login" {
-                        p { label for="senha" { "Senha" } input type="password" id="senha" name="senha" autofocus required; }
-                        button class="primario" type="submit" { "Entrar" }
+                main class="login" {
+                    div class="painel" {
+                        div class="marca" { span class="logo" { (PreEscaped(LOGO)) } "Tower" }
+                        p class="mudo" { "Painel das automações. Entre com a senha." }
+                        @if erro { p class="aviso" role="alert" { "Senha incorreta." } }
+                        form method="post" action="/login" {
+                            p { label for="senha" { "Senha" } }
+                            p { input type="password" id="senha" name="senha" autocomplete="current-password" autofocus required; }
+                            button class="primario" type="submit" { "Entrar" }
+                        }
                     }
                 }
             }
@@ -275,17 +355,100 @@ async fn sair(State(st): S) -> Response {
     r
 }
 
-// ---------- telas ----------
+// ---------- visão geral ----------
+
+fn plural(n: usize, um: &str, varios: &str) -> String {
+    format!("{n} {}", if n == 1 { um } else { varios })
+}
+
+/// Frase do topo da visão geral.
+pub fn frase_resumo(falhas_24h: usize, atrasados: usize, longos: usize) -> String {
+    let mut p = Vec::new();
+    if falhas_24h > 0 {
+        p.push(format!("{} nas últimas 24 h", plural(falhas_24h, "falha", "falhas")));
+    }
+    if atrasados > 0 {
+        p.push(plural(atrasados, "atrasado", "atrasados"));
+    }
+    if longos > 0 {
+        p.push(format!("{longos} rodando além do normal"));
+    }
+    if p.is_empty() { "Tudo em dia".into() } else { p.join(", ") }
+}
+
+fn faixa(r: &dados::ResumoFluxo) -> Markup {
+    html! {
+        div class="faixa" role="group" aria-label="Últimas 14 execuções" {
+            @if r.faixa.is_empty() {
+                span class="vazia" { "Nenhuma execução ainda" }
+            }
+            @for (id, st) in &r.faixa {
+                a class=(format!("f-{st}")) href=(format!("/execucoes/{id}")) title=(format!("#{id}: {}", rotulo_status(st).to_lowercase()))
+                  aria-label=(format!("Execução {id}: {}", rotulo_status(st).to_lowercase())) {}
+            }
+        }
+    }
+}
+
+/// Motivos de atenção de um fluxo: (estado, detalhe).
+fn motivos(r: &dados::ResumoFluxo, agora: DateTime<Utc>) -> Vec<(&'static str, String)> {
+    let mut m = Vec::new();
+    if r.ultimo_status.as_deref() == Some("falha") {
+        let q = r.ultimo_inicio.map(|d| tempo::relativo(d, agora)).unwrap_or_default();
+        m.push(("falha", format!("a última execução falhou {q}")));
+    }
+    if atrasado(r, agora) {
+        let esp = agenda::anterior(&r.fluxo.agenda, agora).map(|d| tempo::relativo(d, agora)).unwrap_or_default();
+        m.push(("atrasado", format!("esperada {esp} e nada chegou desde então")));
+    }
+    if r.rodando_alem_do_normal(agora) {
+        let t = r.ultimo_inicio.map(|d| fmt_dur(Some((agora - d).num_seconds() as f64))).unwrap_or_default();
+        let normal = r.p90.map(|p| format!(" (normal: até {})", svg::formatar_dur(p))).unwrap_or_default();
+        m.push(("rodando", format!("rodando há {t}{normal}")));
+    }
+    m
+}
+
+fn atrasado(r: &dados::ResumoFluxo, agora: DateTime<Utc>) -> bool {
+    agenda::atrasado(&r.fluxo.agenda, r.ultima_atividade(), r.fluxo.criado_em, r.fluxo.pausado, agora)
+}
+
+fn cartao(r: &dados::ResumoFluxo, agora: DateTime<Utc>) -> Markup {
+    let f = &r.fluxo;
+    let atras = atrasado(r, agora);
+    let problema = atras || r.ultimo_status.as_deref() == Some("falha");
+    let prox = if f.pausado { None } else { agenda::proxima(&f.agenda, agora) };
+    html! {
+        article class=(if problema { "cartao problema" } else { "cartao" }) {
+            div class="topo" {
+                h3 { a href=(format!("/fluxos/{}", url_seg(&f.slug))) { (f.nome) } }
+                div class="pilulas" {
+                    (pilula_status(r.ultimo_status.as_deref()))
+                    @if atras { (pilula("atrasado")) }
+                    @if f.pausado { (pilula("pausado")) }
+                }
+            }
+            @if !f.descricao.trim().is_empty() { p class="desc" { (f.descricao) } }
+            @if !f.agenda.trim().is_empty() {
+                p class="agenda" title=(format!("cron: {}", f.agenda)) { (icone("atrasado")) (agenda::descrever(&f.agenda)) }
+            }
+            dl class="meta" {
+                div { dt { "Última" } dd { (quando_opt(r.ultima_atividade(), agora)) } }
+                div { dt { "Próxima" } dd { (quando_opt(prox, agora)) } }
+                div { dt { "Duração" } dd { (fmt_dur(r.ultima_duracao)) } }
+            }
+            (faixa(r))
+        }
+    }
+}
 
 async fn inicio(State(st): S) -> Response {
     let cli = cli!(st);
     let resumos = tenta!(dados::resumos(&cli).await);
     let k = tenta!(dados::kpis(&cli).await);
     let agora = Utc::now();
-    let atrasado = |r: &dados::ResumoFluxo| {
-        agenda::atrasado(&r.fluxo.agenda, r.ultima_atividade(), r.fluxo.criado_em, r.fluxo.pausado, agora)
-    };
-    let n_atrasados = resumos.iter().filter(|r| atrasado(r)).count();
+    let n_atrasados = resumos.iter().filter(|r| atrasado(r, agora)).count();
+    let n_longos = resumos.iter().filter(|r| r.rodando_alem_do_normal(agora)).count();
     let n_pausados = resumos.iter().filter(|r| r.fluxo.pausado).count();
     let mut grupos: Vec<(String, Vec<&dados::ResumoFluxo>)> = Vec::new();
     for r in &resumos {
@@ -294,44 +457,60 @@ async fn inicio(State(st): S) -> Response {
             _ => grupos.push((r.fluxo.projeto.clone(), vec![r])),
         }
     }
+    let atencao: Vec<(&dados::ResumoFluxo, Vec<(&'static str, String)>)> =
+        resumos.iter().map(|r| (r, motivos(r, agora))).filter(|(_, m)| !m.is_empty()).collect();
+    let frase = frase_resumo(k.falhas_24h as usize, n_atrasados, n_longos);
+    let ok = atencao.is_empty() && k.falhas_24h == 0;
     let taxa = k.taxa_7d.map(|t| format!("{t:.0}%")).unwrap_or_else(|| "-".into());
+    let hora = agora.with_timezone(&Sao_Paulo).format("%H:%M");
     let corpo = html! {
-        h1 { "Visão geral" }
-        div class="cards" {
-            div class="card" { b { (k.execucoes_24h) } span { "execuções em 24 h" } }
-            div class="card" { b { (taxa) } span { "sucesso em 7 dias" } }
-            div class="card" { b { (k.falhas_24h) } span { "falhas em 24 h" } }
-            div class="card" { b { (n_atrasados) } span { "fluxos atrasados" } }
-            div class="card" { b { (n_pausados) } span { "pausados" } }
+        div class="resumo" {
+            div class=(format!("selo-grande {}", if ok { "p-sucesso" } else if n_atrasados > 0 && k.falhas_24h == 0 { "p-atrasado" } else { "p-falha" })) {
+                (icone(if ok { "sucesso" } else if n_atrasados > 0 && k.falhas_24h == 0 { "atrasado" } else { "falha" }))
+            }
+            div {
+                h1 { (frase) }
+                p { (plural(resumos.len(), "automação", "automações")) " monitoradas, atualizado às " (hora) }
+            }
         }
-        div class="rolagem" {
-            table {
-                thead { tr { th { "Fluxo" } th { "Última" } th { "Quando" } th { "Duração" } th { "Próxima" } th { "Situação" } th { "Últimas 14" } } }
-                tbody {
-                    @for (proj, fl) in &grupos {
-                        tr class="grupo" { td colspan="7" { (if proj.is_empty() { "(sem projeto)" } else { proj.as_str() }) } }
-                        @for r in fl {
-                            tr {
-                                td { a href=(format!("/fluxos/{}", url_seg(&r.fluxo.slug))) { (r.fluxo.nome) } }
-                                td { (selo_status(r.ultimo_status.as_deref())) }
-                                td { (fmt_dt_opt(r.ultima_atividade())) }
-                                td { (fmt_dur(r.ultima_duracao)) }
-                                td { (fmt_dt_opt(agenda::proxima(&r.fluxo.agenda, agora))) }
-                                td {
-                                    @if r.fluxo.pausado { span class="selo pausado" { "pausado" } " " }
-                                    @if atrasado(r) { span class="selo atrasado" { "atrasado" } }
-                                }
-                                td { (svg_html(svg::faixa(&r.faixa.iter().map(String::as_str).collect::<Vec<_>>()))) }
-                            }
+        @if !atencao.is_empty() {
+            section class="atencao" aria-labelledby="h-atencao" {
+                h2 id="h-atencao" { "Precisa de atenção" }
+                ul {
+                    @for (r, ms) in &atencao {
+                        li {
+                            a href=(format!("/fluxos/{}", url_seg(&r.fluxo.slug))) { (r.fluxo.nome) }
+                            @for (estado, _) in ms { (pilula(estado)) }
+                            span class="mudo" { (ms.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>().join("; ")) }
                         }
                     }
-                    @if resumos.is_empty() { tr { td colspan="7" class="mudo" { "Nenhum fluxo recebido ainda." } } }
                 }
+            }
+        }
+        div class="kpis" {
+            div class="kpi" { b { (k.execucoes_24h) } span { "execuções em 24 h" } }
+            div class="kpi" { b { (taxa) } span { "sucesso em 7 dias" } }
+            div class="kpi" { b { (k.falhas_24h) } span { "falhas em 24 h" } }
+            div class="kpi" { b { (n_atrasados) } span { "atrasadas" } }
+            div class="kpi" { b { (n_pausados) } span { "pausadas" } }
+        }
+        @for (proj, fl) in &grupos {
+            section class="grupo" {
+                h2 { (if proj.is_empty() { "Sem projeto" } else { proj.as_str() }) small { (plural(fl.len(), "automação", "automações")) } }
+                div class="cartoes" { @for r in fl { (cartao(r, agora)) } }
+            }
+        }
+        @if resumos.is_empty() {
+            div class="painel vazio-estado" {
+                b { "Nenhuma automação recebida ainda" }
+                "Assim que o agente local rodar o primeiro sincronizar, elas aparecem aqui."
             }
         }
     };
     pagina("Visão geral", "/", true, corpo).into_response()
 }
+
+// ---------- detalhe do fluxo ----------
 
 #[derive(Deserialize)]
 struct ConsultaFluxo {
@@ -359,6 +538,7 @@ async fn fluxo_pagina(State(st): S, Path(slug): Path<String>, Query(q): Query<Co
     let ult = tenta!(dados::ultimas_30(&cli, &slug).await);
     let por_dia = tenta!(dados::por_dia(&cli, Some(&slug)).await);
     let pendente = tenta!(dados::comando_pendente(&cli, &slug).await);
+    let num = tenta!(dados::numeros_30d(&cli, &slug).await);
     let agora = Utc::now();
     let dias: Vec<(String, Option<f64>)> = dados::ultimos_30_dias(agora)
         .into_iter()
@@ -368,65 +548,112 @@ async fn fluxo_pagina(State(st): S, Path(slug): Path<String>, Query(q): Query<Co
             (d.format("%d/%m").to_string(), (s + x > 0).then(|| s as f64 * 100.0 / (s + x) as f64))
         })
         .collect();
-    let barras: Vec<(f64, &str)> = ult.iter().map(|x| (x.duracao.unwrap_or(0.0), x.status.as_str())).collect();
+    let barras: Vec<svg::Barra> = ult
+        .iter()
+        .map(|x| svg::Barra { valor: x.duracao.unwrap_or(0.0), status: x.status.clone(), rotulo: tempo::curto(x.inicio) })
+        .collect();
     let paginas = (total + dados::POR_PAGINA - 1) / dados::POR_PAGINA;
     let base = format!("/fluxos/{}", url_seg(&f.slug));
+    let ultimo = ult.last();
+    let atras = agenda::atrasado(&f.agenda, ultimo.map(|u| u.inicio).max(f.ultimo_batimento), f.criado_em, f.pausado, agora);
+    let prox = if f.pausado { None } else { agenda::proxima(&f.agenda, agora) };
+    let taxa = num.taxa().map(|t| format!("{t:.0}%")).unwrap_or_else(|| "-".into());
     let corpo = html! {
-        h1 { (f.nome) }
-        @if let Some(a) = q.aviso.as_deref().and_then(texto_aviso) { p class="aviso" { (a) } }
+        a class="voltar" href="/" { "← Visão geral" }
+        @if let Some(a) = q.aviso.as_deref().and_then(texto_aviso) { p class="aviso" role="status" { (a) } }
         div class="painel" {
-            dl {
-                dt { "Slug" } dd { (f.slug) }
-                dt { "Projeto" } dd { (f.projeto) }
-                dt { "Agenda" } dd { code { (f.agenda) } " (America/Sao_Paulo); próxima: " (fmt_dt_opt(agenda::proxima(&f.agenda, agora))) }
-                dt { "Comando" } dd { code { (f.comando) } }
-                dt { "Logs" } dd { code { (f.log_glob) } }
-                dt { "Último batimento" } dd { (fmt_dt_opt(f.ultimo_batimento)) }
-                dt { "Situação" } dd { @if f.pausado { span class="selo pausado" { "pausado" } } @else { "ativo" } }
+            div class="cab" style="margin-bottom:0" {
+                p class="mudo" style="font-size:14px" { (if f.projeto.is_empty() { "Sem projeto" } else { f.projeto.as_str() }) }
+                h1 { (f.nome) }
+            }
+            div class="pilulas" style="margin-top:10px" {
+                (pilula_status(ultimo.map(|u| u.status.as_str())))
+                @if atras { (pilula("atrasado")) }
+                @if f.pausado { (pilula("pausado")) }
+                @if pendente { (pilula("pendente")) span class="mudo" { "comando aguardando o agente" } }
+            }
+            @if !f.descricao.trim().is_empty() { p class="descricao" { (f.descricao) } }
+            dl class="ficha" {
+                @if !f.agenda.trim().is_empty() {
+                    dt { "Agenda" } dd { (agenda::descrever(&f.agenda)) " " code title="Expressão cron, fuso America/Sao_Paulo" { (f.agenda) } }
+                    @if !f.pausado { dt { "Próxima" } dd { @if let Some(p) = prox { (quando(p, agora)) " (" (tempo::curto(p)) ")" } @else { "-" } } }
+                }
+                @if !f.comando.is_empty() { dt { "Comando" } dd { code { (f.comando) } } }
+                @if !f.log_glob.is_empty() { dt { "Logs" } dd { code { (f.log_glob) } } }
+                @if f.ultimo_batimento.is_some() { dt { "Último batimento" } dd { (quando_opt(f.ultimo_batimento, agora)) } }
             }
             div class="acoes" {
                 form method="post" action=(format!("{base}/pausar")) {
                     input type="hidden" name="pausado" value=(if f.pausado { "false" } else { "true" });
                     button type="submit" { (if f.pausado { "Retomar" } else { "Pausar" }) }
                 }
-                form method="post" action=(format!("{base}/rodar")) {
-                    button class="primario" type="submit" disabled[pendente] { "Rodar agora" }
-                    @if pendente { " " span class="selo pendente" { "comando pendente" } }
+                @if pendente {
+                    button class="primario" type="button" disabled { "Rodar agora" }
+                } @else {
+                    a class="botao primario" href=(format!("{base}/rodar")) { "Rodar agora" }
                 }
             }
         }
-        h2 { "Notas" }
-        form method="post" action=(format!("{base}/notas")) {
-            textarea name="notas" { (f.notas) }
-            p { button type="submit" { "Salvar notas" } }
+        h2 style="margin:22px 0 10px" { "Últimos 30 dias" }
+        div class="nums" {
+            div class="kpi" { b { (taxa) } span { "taxa de sucesso (" (num.sucesso) " de " (num.sucesso + num.falha) ")" } }
+            div class="kpi" { b { (fmt_dur(num.mediana)) } span { "duração mediana" } }
+            div class="kpi" { b { (fmt_dur(num.p90)) } span { "duração p90 (9 em 10 terminam antes)" } }
+            div class="kpi" {
+                b { @if let Some((id, d)) = num.ultima_falha { a href=(format!("/execucoes/{id}")) { (quando(d, agora)) } } @else { "Nenhuma" } }
+                span { "última falha" }
+            }
         }
-        h2 { "Duração das últimas 30 execuções" }
-        div class="painel" { (svg_html(svg::barras_duracao(&barras))) }
-        h2 { "Taxa de sucesso por dia (30 dias)" }
-        div class="painel" { (svg_html(svg::barras_percentual(&dias))) }
-        h2 { "Execuções" }
-        div class="rolagem" {
-            table {
-                thead { tr { th { "#" } th { "Início" } th { "Fim" } th { "Duração" } th { "Status" } th { "Saída" } } }
+        @if total == 0 {
+            div class="painel vazio-estado" {
+                b { "Ainda sem execuções" }
+                "O agente local envia as execuções a cada minuto"
+                @if let Some(p) = prox { ". A próxima está prevista para " (tempo::curto(p)) "." } @else { "." }
+            }
+        } @else {
+            div class="painel" {
+                h2 { "Duração das últimas 30 execuções" }
+                p { "Cada barra é uma execução, da mais antiga à mais recente; a altura é o tempo que levou." }
+                (grafico(svg::barras_duracao(&barras)))
+                (legenda(&[("s-sucesso", "Sucesso"), ("s-falha", "Falha"), ("s-rodando", "Rodando"), ("s-pulada", "Pulada")]))
+            }
+            div class="painel" {
+                h2 { "Taxa de sucesso por dia" }
+                p { "Sucessos sobre sucessos mais falhas, em cada dia. Dia sem execução aparece como um traço cinza." }
+                (grafico(svg::barras_percentual(&dias)))
+                (legenda(&[("s-sucesso", "90% ou mais"), ("s-rodando", "60% a 89%"), ("s-falha", "abaixo de 60%"), ("s-pulada", "sem execução")]))
+            }
+        }
+        h2 id="execucoes" style="margin:22px 0 10px" { "Execuções" }
+        div class="painel tab" {
+            table class="tabela" {
+                thead { tr { th { "Execução" } th { "Início" } th { "Duração" } th { "Status" } th class="num" { "Saída" } } }
                 tbody {
                     @for x in &execs {
                         tr {
-                            td { a href=(format!("/execucoes/{}", x.id)) { (x.id) } }
-                            td { (fmt_dt(x.inicio)) } td { (fmt_dt_opt(x.fim)) } td { (fmt_dur(x.duracao)) }
-                            td { (selo_status(Some(&x.status))) }
-                            td { (x.codigo_saida.map(|c| c.to_string()).unwrap_or_else(|| "-".into())) }
+                            td data-r="Execução" { a href=(format!("/execucoes/{}", x.id)) { "#" (x.id) } }
+                            td data-r="Início" { (quando(x.inicio, agora)) " " span class="mudo" { "(" (tempo::curto(x.inicio)) ")" } }
+                            td data-r="Duração" { (fmt_dur(x.duracao)) }
+                            td data-r="Status" { (pilula_status(Some(&x.status))) }
+                            td class="num" data-r="Saída" { (x.codigo_saida.map(|c| c.to_string()).unwrap_or_else(|| "-".into())) }
                         }
                     }
-                    @if execs.is_empty() { tr { td colspan="6" class="mudo" { "Sem execuções." } } }
+                    @if execs.is_empty() { tr { td colspan="5" data-r="" class="mudo" { "Sem execuções." } } }
                 }
             }
         }
         @if paginas > 1 {
             div class="pag" {
-                span { "Página " (pag) " de " (paginas) }
-                @if pag > 1 { a href=(format!("{base}?pagina={}", pag - 1)) { "anterior" } }
-                @if pag < paginas { a href=(format!("{base}?pagina={}", pag + 1)) { "próxima" } }
+                span class="mudo" { "Página " (pag) " de " (paginas) }
+                @if pag > 1 { a href=(format!("{base}?pagina={}#execucoes", pag - 1)) { "anterior" } }
+                @if pag < paginas { a href=(format!("{base}?pagina={}#execucoes", pag + 1)) { "próxima" } }
             }
+        }
+        h2 style="margin:22px 0 10px" { "Notas" }
+        form method="post" action=(format!("{base}/notas")) {
+            label for="notas" class="mudo" style="font-weight:400" { "Anotações suas sobre esta automação (não vão para o agente)." }
+            textarea id="notas" name="notas" { (f.notas) }
+            p { button type="submit" { "Salvar notas" } }
         }
     };
     pagina(&f.nome, "", false, corpo).into_response()
@@ -447,6 +674,31 @@ async fn pausar(State(st): S, Path(slug): Path<String>, Form(f): Form<PausaForm>
         return pagina_erro(StatusCode::NOT_FOUND, "Fluxo não encontrado.");
     }
     volta(&slug, "pausa")
+}
+
+/// Página de confirmação antes do POST que enfileira o comando.
+async fn rodar_confirma(State(st): S, Path(slug): Path<String>) -> Response {
+    let cli = cli!(st);
+    let Some(f) = tenta!(dados::fluxo(&cli, &slug).await) else {
+        return pagina_erro(StatusCode::NOT_FOUND, "Fluxo não encontrado.");
+    };
+    let pendente = tenta!(dados::comando_pendente(&cli, &slug).await);
+    let base = format!("/fluxos/{}", url_seg(&f.slug));
+    let corpo = html! {
+        a class="voltar" href=(base.clone()) { "← " (f.nome) }
+        div class="painel confirma" {
+            div class="cab" { h1 { "Rodar \"" (f.nome) "\" agora?" } }
+            p { "O Tower enfileira o pedido e o agente local executa o comando abaixo no próximo minuto, fora do horário da agenda. Execuções em andamento não são interrompidas." }
+            @if !f.comando.is_empty() { p { code { (f.comando) } } }
+            @if f.pausado { p class="aviso" { "Esta automação está pausada: o agente vai recusar o pedido até ela ser retomada." } }
+            @if pendente { p class="aviso" { "Já existe um pedido aguardando o agente." } }
+            div class="acoes" {
+                form method="post" action=(format!("{base}/rodar")) { button class="primario" type="submit" disabled[pendente] { "Rodar agora" } }
+                a class="botao" href=(base) { "Cancelar" }
+            }
+        }
+    };
+    pagina(&format!("Rodar {}", f.nome), "", false, corpo).into_response()
 }
 
 async fn rodar(State(st): S, Path(slug): Path<String>) -> Response {
@@ -471,30 +723,63 @@ async fn notas(State(st): S, Path(slug): Path<String>, Form(f): Form<NotasForm>)
     volta(&slug, "notas")
 }
 
+// ---------- execução e log ----------
+
+/// Linha que merece destaque no log: erro, traceback, falha ou EXIT diferente de 0.
+pub fn linha_com_erro(l: &str) -> bool {
+    let m = l.to_lowercase();
+    if m.contains("erro") || m.contains("traceback") || m.contains("falh") {
+        return true;
+    }
+    l.match_indices("EXIT=").any(|(i, _)| l[i + 5..].chars().next().is_some_and(|c| ('1'..='9').contains(&c)))
+}
+
 async fn execucao_pagina(State(st): S, Path(id): Path<i64>) -> Response {
     let cli = cli!(st);
     let Some(x) = tenta!(dados::execucao(&cli, id).await) else {
         return pagina_erro(StatusCode::NOT_FOUND, "Execução não encontrada.");
     };
+    let agora = Utc::now();
+    let linhas: Vec<&str> = x.log_final.lines().collect();
+    let primeiro_erro = linhas.iter().position(|l| linha_com_erro(l));
+    let n_erros = linhas.iter().filter(|l| linha_com_erro(l)).count();
     let corpo = html! {
-        h1 { "Execução " (x.id) }
+        a class="voltar" href=(format!("/fluxos/{}", url_seg(&x.fluxo))) { "← " (x.fluxo_nome) }
         div class="painel" {
-            dl {
+            div class="cab" style="margin-bottom:0" { h1 { "Execução #" (x.id) } }
+            div class="pilulas" style="margin-top:10px" { (pilula_status(Some(&x.status))) }
+            dl class="ficha" {
                 dt { "Fluxo" } dd { a href=(format!("/fluxos/{}", url_seg(&x.fluxo))) { (x.fluxo_nome) } }
-                dt { "Status" } dd { (selo_status(Some(&x.status))) }
-                dt { "Início" } dd { (fmt_dt(x.inicio)) }
-                dt { "Fim" } dd { (fmt_dt_opt(x.fim)) }
+                dt { "Início" } dd { (quando(x.inicio, agora)) " " span class="mudo" { "(" (tempo::exato(x.inicio)) ")" } }
+                dt { "Fim" } dd { @if let Some(f) = x.fim { (quando(f, agora)) " " span class="mudo" { "(" (tempo::exato(f)) ")" } } @else { "-" } }
                 dt { "Duração" } dd { (fmt_dur(x.duracao)) }
                 dt { "Código de saída" } dd { (x.codigo_saida.map(|c| c.to_string()).unwrap_or_else(|| "-".into())) }
-                dt { "Arquivo" } dd { code { (x.arquivo) } }
+                @if !x.arquivo.is_empty() { dt { "Arquivo" } dd { code { (x.arquivo) } } }
                 dt { "Chave" } dd { code { (x.chave) } }
             }
         }
-        h2 { "Log final" }
-        pre { (x.log_final) }
+        h2 style="margin:22px 0 10px" { "Log final" }
+        @if linhas.is_empty() {
+            div class="painel vazio-estado" { b { "Log vazio" } "O agente não encontrou linhas para esta execução." }
+        } @else {
+            div class="logbar" {
+                span class="mudo" { (plural(linhas.len(), "linha", "linhas")) " (as últimas 200 do arquivo)" @if n_erros > 0 { ", " (plural(n_erros, "destacada", "destacadas")) } }
+                nav aria-label="Atalhos do log" {
+                    @if let Some(i) = primeiro_erro { a href=(format!("#l{}", i + 1)) { "ir ao primeiro erro" } }
+                    a href=(format!("#l{}", linhas.len())) { "ir ao fim" }
+                }
+            }
+            ol class="log" tabindex="0" aria-label="Log da execução" {
+                @for (i, l) in linhas.iter().enumerate() {
+                    li id=(format!("l{}", i + 1)) class=(if linha_com_erro(l) { "erro" } else { "" }) { (l) }
+                }
+            }
+        }
     };
     pagina(&format!("Execução {}", x.id), "", false, corpo).into_response()
 }
+
+// ---------- análises ----------
 
 async fn analises(State(st): S) -> Response {
     let cli = cli!(st);
@@ -517,44 +802,65 @@ async fn analises(State(st): S) -> Response {
         .collect();
     let falhas: Vec<(String, f64)> = ranking.into_iter().map(|(f, n)| (f, n as f64)).collect();
     let corpo = html! {
-        h1 { "Análises (30 dias)" }
-        h2 { "Taxa de sucesso por projeto" }
-        div class="painel" { (svg_html(svg::barras_horizontais(&taxa, "%", 100.0, "Taxa de sucesso por projeto"))) }
-        h2 { "Ranking de falhas por fluxo" }
-        div class="painel" { (svg_html(svg::barras_horizontais(&falhas, "", 0.0, "Falhas por fluxo"))) }
-        h2 { "Execuções por dia" }
-        div class="painel" { (svg_html(svg::barras_empilhadas(&dias))) }
-        p class="mudo" { "Verde: sucesso. Vermelho: falha. Âmbar: rodando. Cinza: pulada." }
-        h2 { "Duração média por fluxo (segundos)" }
-        div class="painel" { (svg_html(svg::barras_horizontais(&medias, " s", 0.0, "Duração média por fluxo"))) }
-        h2 { "Falhas por hora do dia e dia da semana" }
-        div class="painel" { (svg_html(svg::mapa_calor(&calor))) }
+        div class="cab" { h1 { "Análises" } p { "Os últimos 30 dias de todas as automações, para ver tendências e onde mexer primeiro." } }
+        div class="painel" {
+            h2 { "Taxa de sucesso por projeto" }
+            p { "Sucessos sobre sucessos mais falhas. Execuções puladas e em andamento não entram na conta." }
+            (grafico(svg::barras_horizontais(&taxa, "%", 100.0, "Taxa de sucesso por projeto")))
+        }
+        div class="painel" {
+            h2 { "Quem mais falha" }
+            p { "Número de execuções com falha por automação (até 15), da que mais falhou para a que menos." }
+            (grafico(svg::barras_horizontais(&falhas, "", 0.0, "Falhas por fluxo")))
+        }
+        div class="painel" {
+            h2 { "Execuções por dia" }
+            p { "Quantas execuções rodaram em cada dia, separadas pelo resultado." }
+            (grafico(svg::barras_empilhadas(&dias)))
+            (legenda(&[("s-sucesso", "Sucesso"), ("s-falha", "Falha"), ("s-rodando", "Rodando"), ("s-pulada", "Pulada")]))
+        }
+        div class="painel" {
+            h2 { "Duração média por automação" }
+            p { "Tempo médio das execuções que terminaram, das mais longas para as mais curtas (até 20)." }
+            (grafico(svg::barras_horizontais(&medias.iter().map(|(n, s)| (n.clone(), *s)).collect::<Vec<_>>(), " s", 0.0, "Duração média por fluxo")))
+        }
+        div class="painel" {
+            h2 { "Quando as falhas acontecem" }
+            p { "Falhas por dia da semana e hora (horário de São Paulo). Quanto mais intensa a célula, mais falhas; o número aparece dentro." }
+            (grafico(svg::mapa_calor(&calor)))
+        }
     };
     pagina("Análises", "/analises", false, corpo).into_response()
+}
+
+// ---------- comandos ----------
+
+fn rotulo_acao(a: &str) -> &str {
+    if a == "rodar_agora" { "Rodar agora" } else { a }
 }
 
 async fn comandos_pagina(State(st): S) -> Response {
     let cli = cli!(st);
     let cs = tenta!(dados::comandos(&cli).await);
+    let agora = Utc::now();
     let corpo = html! {
-        h1 { "Comandos" }
-        div class="rolagem" {
-            table {
-                thead { tr { th { "#" } th { "Fluxo" } th { "Ação" } th { "Criado" } th { "Estado" } th { "Entregue" } th { "Resultado" } th { "Detalhe" } } }
+        div class="cab" { h1 { "Comandos" } p { "Pedidos feitos pelo painel (como \"Rodar agora\") e o que o agente local fez com cada um. Os últimos 200." } }
+        div class="painel tab" {
+            table class="tabela" {
+                thead { tr { th { "#" } th { "Automação" } th { "Ação" } th { "Pedido" } th { "Estado" } th { "Resultado" } th { "Detalhe" } } }
                 tbody {
                     @for c in &cs {
                         tr {
-                            td { (c.id) }
-                            td { a href=(format!("/fluxos/{}", url_seg(&c.fluxo))) { (c.fluxo) } }
-                            td { (c.acao) }
-                            td { (fmt_dt(c.criado_em)) }
-                            td { @if c.entregue_em.is_some() { "entregue" } @else { span class="selo pendente" { "pendente" } } }
-                            td { (fmt_dt_opt(c.entregue_em)) }
-                            td { @match c.ok { Some(true) => "ok", Some(false) => "falhou", None => "-" } }
-                            td { (c.detalhe.as_deref().unwrap_or("-")) " " span class="mudo" { "(" (c.criado_por) ")" } }
+                            td data-r="#" { (c.id) }
+                            td data-r="Automação" { a href=(format!("/fluxos/{}", url_seg(&c.fluxo))) { (c.fluxo) } }
+                            td data-r="Ação" { (rotulo_acao(&c.acao)) }
+                            td data-r="Pedido" { (quando(c.criado_em, agora)) }
+                            td data-r="Estado" { @if c.entregue_em.is_some() { "Entregue " (quando_opt(c.entregue_em, agora)) } @else { (pilula("pendente")) } }
+                            td data-r="Resultado" { @match c.ok { Some(true) => (pilula("sucesso")), Some(false) => (pilula("falha")), None => "-" } }
+                            td data-r="Detalhe" { (c.detalhe.as_deref().filter(|d| !d.is_empty()).unwrap_or("-")) " " span class="mudo" { "(" (c.criado_por) ")" } }
                         }
                     }
-                    @if cs.is_empty() { tr { td colspan="8" class="mudo" { "Nenhum comando." } } }
+                    @if cs.is_empty() { tr { td colspan="7" data-r="" class="mudo" { "Nenhum comando ainda. Eles aparecem quando alguém usa \"Rodar agora\" numa automação." } } }
                 }
             }
         }
@@ -640,3 +946,24 @@ async fn api_confirmar(State(st): S, Path(id): Path<i64>, corpo: Result<Bytes, B
     }
 }
 
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn frase_do_topo() {
+        assert_eq!(frase_resumo(0, 0, 0), "Tudo em dia");
+        assert_eq!(frase_resumo(2, 1, 0), "2 falhas nas últimas 24 h, 1 atrasado");
+        assert_eq!(frase_resumo(1, 3, 1), "1 falha nas últimas 24 h, 3 atrasados, 1 rodando além do normal");
+    }
+
+    #[test]
+    fn destaca_erros_do_log() {
+        for l in ["deu erro aqui", "ERROR: x", "Traceback (most recent call last):", "== EXIT=1 2026-11-30", "== EXIT=127", "3 falhas", "Falha na etapa"] {
+            assert!(linha_com_erro(l), "{l}");
+        }
+        for l in ["tudo certo", "== EXIT=0 2026-11-30", "== 2026-11-30 DIARIO iniciado", ""] {
+            assert!(!linha_com_erro(l), "{l}");
+        }
+    }
+}
