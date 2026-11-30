@@ -49,7 +49,8 @@ h3{font-size:15px;margin:0}
  .lateral{position:sticky;top:0;inset:auto;width:auto;flex-direction:row;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:0 8px;padding:6px 12px;border-right:0;border-bottom:1px solid var(--borda)}
  .marca{min-height:44px}
  .lateral nav{order:3;flex:0 0 100%;flex-direction:row;gap:4px;padding:2px 0 6px}
- .nav{flex:1;justify-content:center;padding:0 6px;font-size:14px;gap:6px}
+ .nav{flex:1;justify-content:center;padding:0 4px;font-size:13.5px;gap:5px;white-space:nowrap}
+ .nav .ic{width:16px;height:16px}
  .nav[aria-current=page]{box-shadow:inset 0 -3px 0 var(--acc);border-radius:8px 8px 4px 4px}
  .lateral .sair{order:2}
  .lateral .sair button{width:auto;padding:0 10px}
@@ -139,6 +140,8 @@ label{font-weight:550}
 .rolagem{overflow-x:auto;max-width:100%}
 .rolagem:focus-visible{outline-offset:-2px}
 .rolagem .grafico{min-width:560px}
+.rolagem::after{content:"Arraste para o lado para ver o gráfico inteiro";display:none;font-size:12px;color:var(--mudo);padding:6px 2px 0}
+@media(max-width:640px){.rolagem::after{display:block}}
 .grafico{width:100%;height:auto;display:block}
 .grafico .txt{fill:var(--mudo);font-size:12px}.grafico .num{fill:var(--tx);font-size:10.5px;font-weight:600}.grafico .val{fill:var(--tx)}
 .grafico .eixo{stroke:var(--forte)}.grafico .grade{stroke:var(--borda);stroke-dasharray:3 3}

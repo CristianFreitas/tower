@@ -19,7 +19,7 @@ pub struct Barra {
 }
 
 const W: f64 = 640.0;
-const ESQ: f64 = 46.0;
+const ESQ: f64 = 54.0;
 const DIR: f64 = 632.0;
 const TOPO: f64 = 12.0;
 
@@ -104,7 +104,7 @@ pub fn barras_duracao(itens: &[Barra]) -> String {
     let t = teto_tempo(max);
     let largura = (DIR - ESQ) / itens.len() as f64;
     let mut s = abrir(W, h, "Duração das últimas execuções");
-    eixo_y(&mut s, base, t, formatar_dur);
+    eixo_y(&mut s, base, t, dur_eixo);
     for (i, b) in itens.iter().enumerate() {
         let alt = (b.valor / t * (base - TOPO)).max(1.5);
         let _ = write!(
@@ -123,6 +123,19 @@ pub fn barras_duracao(itens: &[Barra]) -> String {
     eixo_x(&mut s, base, &rot, largura);
     s.push_str("</svg>");
     s
+}
+
+/// Duração enxuta para o eixo: 30s, 2min, 1min30, 1h, 1h30.
+fn dur_eixo(seg: f64) -> String {
+    let t = seg.round() as i64;
+    match t {
+        0 => "0".into(),
+        1..=59 => format!("{t}s"),
+        60..=3599 if t % 60 == 0 => format!("{}min", t / 60),
+        60..=3599 => format!("{}min{:02}", t / 60, t % 60),
+        _ if t % 3600 == 0 => format!("{}h", t / 3600),
+        _ => format!("{}h{:02}", t / 3600, (t % 3600) / 60),
+    }
 }
 
 pub fn formatar_dur(seg: f64) -> String {
@@ -326,5 +339,9 @@ mod testes {
         assert_eq!(formatar_dur(45.0), "45s");
         assert_eq!(formatar_dur(125.0), "2min05s");
         assert_eq!(formatar_dur(3725.0), "1h02min");
+        assert_eq!(dur_eixo(0.0), "0");
+        assert_eq!(dur_eixo(90.0), "1min30");
+        assert_eq!(dur_eixo(7200.0), "2h");
+        assert_eq!(dur_eixo(5400.0), "1h30");
     }
 }
