@@ -1,0 +1,6 @@
+agente/
+target/
+tasks/
+docs/
+tests/
+.logs/
