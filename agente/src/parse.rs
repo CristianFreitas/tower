@@ -70,7 +70,7 @@ pub fn log_final(bytes: &[u8]) -> String {
             trecho = &trecho[1..];
         }
     }
-    String::from_utf8_lossy(trecho).into_owned()
+    String::from_utf8_lossy(trecho).replace('\0', "")
 }
 
 fn data_apos<'a>(linha: &'a str, prefixo: &str) -> Option<&'a str> {

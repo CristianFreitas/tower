@@ -8,7 +8,8 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-pub const LOTE: usize = 200;
+/// 40 x 64 KiB de log = 2,6 MB por POST, abaixo do limite de 4 MB do painel (Vercel corta em 4,5 MB).
+pub const LOTE: usize = 40;
 
 #[derive(Debug, Deserialize, Default)]
 pub struct Estado {
