@@ -41,3 +41,6 @@ path = "src/bin/dev.rs"
 codegen-units = 1
 lto = "fat"
 opt-level = 3
+
+[dev-dependencies]
+tokio-postgres = "0.7"
