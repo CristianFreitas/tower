@@ -8,8 +8,8 @@ use tokio_postgres::{Client, Row};
 
 pub type Res<T> = Result<T, String>;
 
-fn e<E: std::fmt::Display>(err: E) -> String {
-    err.to_string()
+fn e<E: std::error::Error>(err: E) -> String {
+    crate::db::cadeia(&err)
 }
 
 // ---------- ingest ----------
@@ -261,7 +261,7 @@ fn fluxo_de(r: &Row) -> Fluxo {
 }
 
 pub async fn fluxo(cli: &Client, slug: &str) -> Res<Option<Fluxo>> {
-    Ok(cli.query_opt("SELECT * FROM fluxos WHERE slug=$1", &[&slug]).await.map_err(e)?.as_ref().map(fluxo_de))
+    Ok(cli.query_opt("SELECT slug, nome, descricao, projeto, agenda, comando, log_glob, pausado, notas, ultimo_batimento, criado_em FROM fluxos WHERE slug=$1", &[&slug]).await.map_err(e)?.as_ref().map(fluxo_de))
 }
 
 pub struct ResumoFluxo {
@@ -298,10 +298,10 @@ impl ResumoFluxo {
 pub async fn resumos(cli: &Client) -> Res<Vec<ResumoFluxo>> {
     let rs = cli
         .query(
-            "SELECT f.*, u.id AS ultimo_id, u.status AS ultimo_status, u.inicio AS ultimo_inicio,
+            "SELECT f.slug, f.nome, f.descricao, f.projeto, f.agenda, f.comando, f.log_glob, f.pausado, f.notas, f.ultimo_batimento, f.criado_em, u.id AS ultimo_id, u.status AS ultimo_status, u.inicio AS ultimo_inicio,
                     EXTRACT(EPOCH FROM (u.fim - u.inicio))::float8 AS ultima_duracao
              FROM fluxos f
-             LEFT JOIN LATERAL (SELECT * FROM execucoes x WHERE x.fluxo=f.slug ORDER BY inicio DESC LIMIT 1) u ON true
+             LEFT JOIN LATERAL (SELECT x.id, x.status, x.inicio, x.fim FROM execucoes x WHERE x.fluxo=f.slug ORDER BY inicio DESC LIMIT 1) u ON true
              ORDER BY f.projeto, f.slug",
             &[],
         )
@@ -516,7 +516,7 @@ pub struct ComandoLinha {
 
 pub async fn comandos(cli: &Client) -> Res<Vec<ComandoLinha>> {
     Ok(cli
-        .query("SELECT * FROM comandos ORDER BY id DESC LIMIT 200", &[])
+        .query("SELECT id, fluxo, acao, criado_em, entregue_em, ok, detalhe, criado_por FROM comandos ORDER BY id DESC LIMIT 200", &[])
         .await
         .map_err(e)?
         .iter()
