@@ -20,6 +20,9 @@ pub enum Tipo {
 pub struct Fluxo {
     pub slug: String,
     pub nome: String,
+    /// O que a automação faz (aparece no painel).
+    #[serde(default)]
+    pub descricao: Option<String>,
     pub projeto: String,
     pub agenda: String,
     pub comando: String,

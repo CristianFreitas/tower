@@ -29,6 +29,8 @@ pub struct FluxoIn {
     pub slug: String,
     pub nome: String,
     #[serde(default)]
+    pub descricao: Option<String>,
+    #[serde(default)]
     pub projeto: String,
     #[serde(default)]
     pub agenda: String,
@@ -97,12 +99,18 @@ pub async fn ingerir(cli: &mut Client, p: &Ingest) -> Result<ResultadoIngest, Er
 
     if !fluxos.is_empty() {
         let col = |f: fn(&FluxoIn) -> &str| fluxos.iter().map(|x| limpa(f(x))).collect::<Vec<String>>();
+        // Descrição ausente ou vazia vira NULL e não sobrescreve a existente.
+        let desc: Vec<Option<String>> =
+            fluxos.iter().map(|f| f.descricao.as_deref().map(limpa).filter(|d| !d.trim().is_empty())).collect();
         tx.execute(
-            "INSERT INTO fluxos (slug, nome, projeto, agenda, comando, log_glob)
-             SELECT * FROM UNNEST($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[])
+            "INSERT INTO fluxos (slug, nome, projeto, agenda, comando, log_glob, descricao)
+             SELECT t.slug, t.nome, t.projeto, t.agenda, t.comando, t.log_glob, COALESCE(t.descricao, '')
+             FROM UNNEST($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[])
+                  AS t(slug, nome, projeto, agenda, comando, log_glob, descricao)
              ON CONFLICT (slug) DO UPDATE SET nome=EXCLUDED.nome, projeto=EXCLUDED.projeto, agenda=EXCLUDED.agenda,
-               comando=EXCLUDED.comando, log_glob=EXCLUDED.log_glob, atualizado_em=now()",
-            &[&col(|f| &f.slug), &col(|f| &f.nome), &col(|f| &f.projeto), &col(|f| &f.agenda), &col(|f| &f.comando), &col(|f| &f.log_glob)],
+               comando=EXCLUDED.comando, log_glob=EXCLUDED.log_glob,
+               descricao=COALESCE(NULLIF(EXCLUDED.descricao, ''), fluxos.descricao), atualizado_em=now()",
+            &[&col(|f| &f.slug), &col(|f| &f.nome), &col(|f| &f.projeto), &col(|f| &f.agenda), &col(|f| &f.comando), &col(|f| &f.log_glob), &desc],
         )
         .await
         .map_err(b)?;
@@ -225,6 +233,7 @@ pub async fn rodar_agora(cli: &Client, slug: &str) -> Res<Rodar> {
 pub struct Fluxo {
     pub slug: String,
     pub nome: String,
+    pub descricao: String,
     pub projeto: String,
     pub agenda: String,
     pub comando: String,
@@ -239,6 +248,7 @@ fn fluxo_de(r: &Row) -> Fluxo {
     Fluxo {
         slug: r.get("slug"),
         nome: r.get("nome"),
+        descricao: r.get("descricao"),
         projeto: r.get("projeto"),
         agenda: r.get("agenda"),
         comando: r.get("comando"),

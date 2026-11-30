@@ -231,3 +231,44 @@ async fn fluxo_recem_criado_nao_aparece_atrasado() {
     let linha = r.corpo.split("<tr>").find(|t| t.contains(&format!("NOVO-{s}"))).expect("linha do fluxo");
     assert!(!linha.contains("atrasado"));
 }
+
+#[tokio::test]
+async fn ingest_grava_e_atualiza_descricao_e_ausente_preserva() {
+    let Some(u) = url() else { return };
+    let (app, db, s) = (app(&u), direto(&u).await, sufixo());
+    let slug = format!("desc-{s}");
+    let lê = |db: &tokio_postgres::Client, slug: String| {
+        let db = db.query_one("SELECT descricao FROM fluxos WHERE slug=$1", &[&slug]);
+        async move { db.await.unwrap().get::<_, String>(0) }
+    };
+    let mut f = fluxo_json(&slug);
+    f["descricao"] = json!("Faz a coisa <b>toda</b> dia.");
+    assert_eq!(ingest(&app, json!({ "fluxos": [f] })).await.status, 200);
+    assert_eq!(lê(&db, slug.clone()).await, "Faz a coisa <b>toda</b> dia.");
+    // Nova descrição sobrescreve.
+    let mut f = fluxo_json(&slug);
+    f["descricao"] = json!("Versão nova.");
+    assert_eq!(ingest(&app, json!({ "fluxos": [f] })).await.status, 200);
+    assert_eq!(lê(&db, slug.clone()).await, "Versão nova.");
+    // Sem o campo (ou vazio), mantém a existente.
+    assert_eq!(ingest(&app, json!({ "fluxos": [fluxo_json(&slug)] })).await.status, 200);
+    assert_eq!(lê(&db, slug.clone()).await, "Versão nova.");
+    let mut f = fluxo_json(&slug);
+    f["descricao"] = json!("  ");
+    assert_eq!(ingest(&app, json!({ "fluxos": [f] })).await.status, 200);
+    assert_eq!(lê(&db, slug.clone()).await, "Versão nova.");
+
+    // A página mostra a descrição escapada; fluxo sem descrição renderiza sem buraco.
+    let c = cookie_valido();
+    let r = chamar(&app, "GET", &format!("/fluxos/{slug}"), None, Some(&c), None).await;
+    assert_eq!(r.status, 200);
+    assert!(r.corpo.contains("Versão nova."));
+    let sem = format!("semdesc-{s}");
+    assert_eq!(ingest(&app, json!({ "fluxos": [fluxo_json(&sem)] })).await.status, 200);
+    let r = chamar(&app, "GET", &format!("/fluxos/{sem}"), None, Some(&c), None).await;
+    assert_eq!(r.status, 200);
+    assert!(!r.corpo.contains("class=\"descricao\""), "sem descrição não renderiza parágrafo vazio");
+    let r = chamar(&app, "GET", "/", None, Some(&c), None).await;
+    assert_eq!(r.status, 200);
+    assert!(!r.corpo.contains("<script"));
+}

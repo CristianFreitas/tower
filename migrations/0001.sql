@@ -45,3 +45,10 @@ BEGIN
     ALTER TABLE fluxos ADD COLUMN criado_em timestamptz NOT NULL DEFAULT now();
   END IF;
 END $$;
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+                 WHERE table_schema = current_schema() AND table_name = 'fluxos' AND column_name = 'descricao') THEN
+    ALTER TABLE fluxos ADD COLUMN descricao text NOT NULL DEFAULT '';
+  END IF;
+END $$;
