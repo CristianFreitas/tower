@@ -34,8 +34,12 @@ pub fn fluxos_json(cfg: &Config) -> Vec<Value> {
     cfg.fluxos
         .iter()
         .map(|f| {
-            json!({"slug": f.slug, "nome": f.nome, "projeto": f.projeto,
-                   "agenda": f.agenda, "comando": f.comando, "log_glob": f.log_glob})
+            let mut j = json!({"slug": f.slug, "nome": f.nome, "projeto": f.projeto,
+                   "agenda": f.agenda, "comando": f.comando, "log_glob": f.log_glob});
+            if let Some(d) = f.descricao.as_deref().filter(|d| !d.trim().is_empty()) {
+                j["descricao"] = json!(d);
+            }
+            j
         })
         .collect()
 }

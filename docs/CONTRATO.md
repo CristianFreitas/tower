@@ -8,7 +8,7 @@ JSON em snake_case. Datas RFC 3339 com fuso.
 ## POST /api/ingest
 Corpo:
 { "fluxos": [ { "slug": "axapps-diario", "nome": "AxApps diário", "projeto": "axapps",
-               "agenda": "0 9 * * *", "comando": "/home/usuario/axapps/ops/cron/rodar.sh diario",
+               "agenda": "0 9 * * *", "descricao": "O que a automação faz (opcional)", "comando": "/home/usuario/axapps/ops/cron/rodar.sh diario",
                "log_glob": "/home/usuario/axapps/ops/cron/logs/*-diario.log" } ],
   "execucoes": [ { "chave": "<sha256 hex de caminho+inicio>", "fluxo": "axapps-diario",
                    "inicio": "2026-11-30T09:00:07-03:00", "fim": "2026-11-30T09:12:40-03:00" | null,
@@ -16,7 +16,7 @@ Corpo:
                    "codigo_saida": 0 | null, "log_final": "<últimas 200 linhas, máx 64 KiB>",
                    "arquivo": "/caminho/do/log" } ],
   "batimentos": [ { "fluxo": "axapps-atendente", "visto_em": "2026-11-30T10:05:00-03:00" } ] }
-- fluxos: upsert por slug (não apaga campos do painel: pausado, notas).
+- fluxos: upsert por slug (não apaga campos do painel: pausado, notas). `descricao` é opcional: quando vem (não vazia), sobrescreve a do painel; quando falta, mantém a existente.
 - execucoes: upsert por chave (rodando -> sucesso/falha atualiza a mesma linha).
 - batimentos: atualiza ultimo_batimento do fluxo (fluxos sem marcador de execução).
 Resposta 200: { "fluxos": n, "execucoes": n, "batimentos": n }. Corpo inválido: 400 com { "erro": "..." }.

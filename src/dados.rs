@@ -29,6 +29,8 @@ pub struct FluxoIn {
     pub slug: String,
     pub nome: String,
     #[serde(default)]
+    pub descricao: Option<String>,
+    #[serde(default)]
     pub projeto: String,
     #[serde(default)]
     pub agenda: String,
@@ -97,12 +99,18 @@ pub async fn ingerir(cli: &mut Client, p: &Ingest) -> Result<ResultadoIngest, Er
 
     if !fluxos.is_empty() {
         let col = |f: fn(&FluxoIn) -> &str| fluxos.iter().map(|x| limpa(f(x))).collect::<Vec<String>>();
+        // Descrição ausente ou vazia vira NULL e não sobrescreve a existente.
+        let desc: Vec<Option<String>> =
+            fluxos.iter().map(|f| f.descricao.as_deref().map(limpa).filter(|d| !d.trim().is_empty())).collect();
         tx.execute(
-            "INSERT INTO fluxos (slug, nome, projeto, agenda, comando, log_glob)
-             SELECT * FROM UNNEST($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[])
+            "INSERT INTO fluxos (slug, nome, projeto, agenda, comando, log_glob, descricao)
+             SELECT t.slug, t.nome, t.projeto, t.agenda, t.comando, t.log_glob, COALESCE(t.descricao, '')
+             FROM UNNEST($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[])
+                  AS t(slug, nome, projeto, agenda, comando, log_glob, descricao)
              ON CONFLICT (slug) DO UPDATE SET nome=EXCLUDED.nome, projeto=EXCLUDED.projeto, agenda=EXCLUDED.agenda,
-               comando=EXCLUDED.comando, log_glob=EXCLUDED.log_glob, atualizado_em=now()",
-            &[&col(|f| &f.slug), &col(|f| &f.nome), &col(|f| &f.projeto), &col(|f| &f.agenda), &col(|f| &f.comando), &col(|f| &f.log_glob)],
+               comando=EXCLUDED.comando, log_glob=EXCLUDED.log_glob,
+               descricao=COALESCE(NULLIF(EXCLUDED.descricao, ''), fluxos.descricao), atualizado_em=now()",
+            &[&col(|f| &f.slug), &col(|f| &f.nome), &col(|f| &f.projeto), &col(|f| &f.agenda), &col(|f| &f.comando), &col(|f| &f.log_glob), &desc],
         )
         .await
         .map_err(b)?;
@@ -225,6 +233,7 @@ pub async fn rodar_agora(cli: &Client, slug: &str) -> Res<Rodar> {
 pub struct Fluxo {
     pub slug: String,
     pub nome: String,
+    pub descricao: String,
     pub projeto: String,
     pub agenda: String,
     pub comando: String,
@@ -239,6 +248,7 @@ fn fluxo_de(r: &Row) -> Fluxo {
     Fluxo {
         slug: r.get("slug"),
         nome: r.get("nome"),
+        descricao: r.get("descricao"),
         projeto: r.get("projeto"),
         agenda: r.get("agenda"),
         comando: r.get("comando"),
@@ -260,10 +270,23 @@ pub struct ResumoFluxo {
     pub ultimo_inicio: Option<DateTime<Utc>>,
     pub ultima_duracao: Option<f64>,
     pub ultimo_id: Option<i64>,
-    pub faixa: Vec<String>,
+    /// Últimas 14 execuções (id, status), da mais antiga para a mais nova.
+    pub faixa: Vec<(i64, String)>,
+    /// Duração p90 (s) das execuções dos últimos 30 dias.
+    pub p90: Option<f64>,
 }
 
 impl ResumoFluxo {
+    /// Rodando há mais que o dobro do p90 (mínimo 10 min); sem histórico, mais de 3 h.
+    pub fn rodando_alem_do_normal(&self, agora: DateTime<Utc>) -> bool {
+        if self.ultimo_status.as_deref() != Some("rodando") {
+            return false;
+        }
+        let Some(ini) = self.ultimo_inicio else { return false };
+        let limite = self.p90.map_or(3.0 * 3600.0, |p| (p * 2.0).max(600.0));
+        (agora - ini).num_seconds() as f64 > limite
+    }
+
     pub fn ultima_atividade(&self) -> Option<DateTime<Utc>> {
         match (self.ultimo_inicio, self.fluxo.ultimo_batimento) {
             (Some(a), Some(b)) => Some(a.max(b)),
@@ -286,23 +309,36 @@ pub async fn resumos(cli: &Client) -> Res<Vec<ResumoFluxo>> {
         .map_err(e)?;
     let faixas = cli
         .query(
-            "SELECT fluxo, status FROM (
-               SELECT fluxo, status, inicio, row_number() OVER (PARTITION BY fluxo ORDER BY inicio DESC) AS n FROM execucoes
+            "SELECT fluxo, status, id FROM (
+               SELECT fluxo, status, id, inicio, row_number() OVER (PARTITION BY fluxo ORDER BY inicio DESC) AS n FROM execucoes
              ) t WHERE n <= 14 ORDER BY fluxo, inicio",
             &[],
         )
         .await
         .map_err(e)?;
-    let mut mapa: HashMap<String, Vec<String>> = HashMap::new();
+    let mut mapa: HashMap<String, Vec<(i64, String)>> = HashMap::new();
     for r in &faixas {
-        mapa.entry(r.get(0)).or_default().push(r.get(1));
+        mapa.entry(r.get(0)).or_default().push((r.get(2), r.get(1)));
     }
+    let p90s: HashMap<String, f64> = cli
+        .query(
+            "SELECT fluxo, percentile_cont(0.9) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (fim - inicio)))::float8
+             FROM execucoes WHERE fim IS NOT NULL AND status IN ('sucesso','falha') AND inicio > now() - interval '30 days'
+             GROUP BY fluxo",
+            &[],
+        )
+        .await
+        .map_err(e)?
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect();
     Ok(rs
         .iter()
         .map(|r| {
             let f = fluxo_de(r);
             let faixa = mapa.remove(&f.slug).unwrap_or_default();
             ResumoFluxo {
+                p90: p90s.get(&f.slug).copied(),
                 ultimo_status: r.get("ultimo_status"),
                 ultimo_inicio: r.get("ultimo_inicio"),
                 ultima_duracao: r.get("ultima_duracao"),
@@ -334,6 +370,44 @@ pub async fn kpis(cli: &Client) -> Res<Kpis> {
         .map_err(e)?;
     let (s, t): (i64, i64) = (r.get(2), r.get(3));
     Ok(Kpis { execucoes_24h: r.get(0), falhas_24h: r.get(1), taxa_7d: (t > 0).then(|| s as f64 * 100.0 / t as f64) })
+}
+
+/// Números de 30 dias de um fluxo.
+pub struct Numeros30d {
+    pub sucesso: i64,
+    pub falha: i64,
+    pub mediana: Option<f64>,
+    pub p90: Option<f64>,
+    /// Última falha (id, início).
+    pub ultima_falha: Option<(i64, DateTime<Utc>)>,
+}
+
+impl Numeros30d {
+    pub fn taxa(&self) -> Option<f64> {
+        let t = self.sucesso + self.falha;
+        (t > 0).then(|| self.sucesso as f64 * 100.0 / t as f64)
+    }
+}
+
+pub async fn numeros_30d(cli: &Client, slug: &str) -> Res<Numeros30d> {
+    let r = cli
+        .query_one(
+            "SELECT count(*) FILTER (WHERE status='sucesso'), count(*) FILTER (WHERE status='falha'),
+                    (percentile_cont(0.5) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (fim - inicio)))
+                      FILTER (WHERE fim IS NOT NULL AND status IN ('sucesso','falha')))::float8,
+                    (percentile_cont(0.9) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (fim - inicio)))
+                      FILTER (WHERE fim IS NOT NULL AND status IN ('sucesso','falha')))::float8
+             FROM execucoes WHERE fluxo=$1 AND inicio > now() - interval '30 days'",
+            &[&slug],
+        )
+        .await
+        .map_err(e)?;
+    let falha = cli
+        .query_opt("SELECT id, inicio FROM execucoes WHERE fluxo=$1 AND status='falha' ORDER BY inicio DESC LIMIT 1", &[&slug])
+        .await
+        .map_err(e)?
+        .map(|r| (r.get(0), r.get(1)));
+    Ok(Numeros30d { sucesso: r.get(0), falha: r.get(1), mediana: r.get(2), p90: r.get(3), ultima_falha: falha })
 }
 
 pub struct ExecLinha {
@@ -517,8 +591,9 @@ pub async fn taxa_por_projeto(cli: &Client) -> Res<Vec<TaxaProjeto>> {
 pub async fn ranking_falhas(cli: &Client) -> Res<Vec<(String, i64)>> {
     Ok(cli
         .query(
-            "SELECT fluxo, count(*) AS n FROM execucoes WHERE status='falha' AND inicio > now() - interval '30 days'
-             GROUP BY fluxo ORDER BY n DESC, fluxo LIMIT 15",
+            "SELECT COALESCE(f.nome, e.fluxo), count(*) AS n FROM execucoes e LEFT JOIN fluxos f ON f.slug = e.fluxo
+             WHERE e.status='falha' AND e.inicio > now() - interval '30 days'
+             GROUP BY e.fluxo, f.nome ORDER BY n DESC, e.fluxo LIMIT 15",
             &[],
         )
         .await
@@ -531,8 +606,9 @@ pub async fn ranking_falhas(cli: &Client) -> Res<Vec<(String, i64)>> {
 pub async fn duracao_media(cli: &Client) -> Res<Vec<(String, f64)>> {
     Ok(cli
         .query(
-            "SELECT fluxo, avg(EXTRACT(EPOCH FROM (fim - inicio)))::float8 AS media FROM execucoes
-             WHERE fim IS NOT NULL AND inicio > now() - interval '30 days' GROUP BY fluxo ORDER BY media DESC LIMIT 20",
+            "SELECT COALESCE(f.nome, e.fluxo), avg(EXTRACT(EPOCH FROM (e.fim - e.inicio)))::float8 AS media
+             FROM execucoes e LEFT JOIN fluxos f ON f.slug = e.fluxo
+             WHERE e.fim IS NOT NULL AND e.inicio > now() - interval '30 days' GROUP BY e.fluxo, f.nome ORDER BY media DESC LIMIT 20",
             &[],
         )
         .await

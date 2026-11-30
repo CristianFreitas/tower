@@ -42,6 +42,7 @@ pub fn cfg_para(dir: &Path, slug: &str, glob: &str, tipo: Tipo) -> Config {
             log_glob: format!("{}/{glob}", dir.display()),
             tipo,
             limite_horas: None,
+            descricao: None,
         }],
     }
 }
