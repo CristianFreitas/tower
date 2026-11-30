@@ -147,7 +147,7 @@ pub fn sincronizar(cfg: &Config, estado_path: &Path) -> Result<String, String> {
             "execucoes": lote,
             "batimentos": if i == 0 { serde_json::to_value(&v.batimentos).unwrap() } else { json!([]) },
         });
-        post(cfg, "/api/ingest", &corpo, 10)?;
+        post(cfg, "/api/ingest", &corpo, 30)?;
         for e in *lote {
             novo.insert(e.chave.clone(), impressao(e));
             n_exec += 1;
