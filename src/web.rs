@@ -781,6 +781,26 @@ async fn execucao_pagina(State(st): S, Path(id): Path<i64>) -> Response {
 
 // ---------- análises ----------
 
+/// Barras horizontais em HTML/CSS: largura em %, valor sempre visível à direita.
+fn barras_html(itens: &[(String, f64, String)], max: f64, rotulo: &str) -> Markup {
+    let max = if max > 0.0 { max } else { itens.iter().map(|i| i.1).fold(1.0_f64, f64::max) };
+    html! {
+        @if itens.is_empty() {
+            p class="mudo" { "Sem dados no período." }
+        } @else {
+            ul class="hbarras" aria-label=(rotulo) {
+                @for (nome, v, texto) in itens {
+                    li {
+                        span class="hn" title=(nome) { (nome) }
+                        span class="ht" { span class="hb" style=(format!("width:{:.1}%", (v / max * 100.0).clamp(0.8, 100.0))) {} }
+                        span class="hv" { (texto) }
+                    }
+                }
+            }
+        }
+    }
+}
+
 async fn analises(State(st): S) -> Response {
     let cli = cli!(st);
     let projetos = tenta!(dados::taxa_por_projeto(&cli).await);
@@ -806,12 +826,12 @@ async fn analises(State(st): S) -> Response {
         div class="painel" {
             h2 { "Taxa de sucesso por projeto" }
             p { "Sucessos sobre sucessos mais falhas. Execuções puladas e em andamento não entram na conta." }
-            (grafico(svg::barras_horizontais(&taxa, "%", 100.0, "Taxa de sucesso por projeto")))
+            (barras_html(&taxa.iter().map(|(n, v)| (n.clone(), *v, format!("{v:.0}%"))).collect::<Vec<_>>(), 100.0, "Taxa de sucesso por projeto"))
         }
         div class="painel" {
             h2 { "Quem mais falha" }
             p { "Número de execuções com falha por automação (até 15), da que mais falhou para a que menos." }
-            (grafico(svg::barras_horizontais(&falhas, "", 0.0, "Falhas por fluxo")))
+            (barras_html(&falhas.iter().map(|(n, v)| (n.clone(), *v, format!("{v:.0}"))).collect::<Vec<_>>(), 0.0, "Falhas por fluxo"))
         }
         div class="painel" {
             h2 { "Execuções por dia" }
@@ -822,7 +842,7 @@ async fn analises(State(st): S) -> Response {
         div class="painel" {
             h2 { "Duração média por automação" }
             p { "Tempo médio das execuções que terminaram, das mais longas para as mais curtas (até 20)." }
-            (grafico(svg::barras_horizontais(&medias.iter().map(|(n, s)| (n.clone(), *s)).collect::<Vec<_>>(), " s", 0.0, "Duração média por fluxo")))
+            (barras_html(&medias.iter().map(|(n, s)| (n.clone(), *s, crate::tempo::duracao_curta(*s))).collect::<Vec<_>>(), 0.0, "Duração média por fluxo"))
         }
         div class="painel" {
             h2 { "Quando as falhas acontecem" }

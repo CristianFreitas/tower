@@ -591,8 +591,9 @@ pub async fn taxa_por_projeto(cli: &Client) -> Res<Vec<TaxaProjeto>> {
 pub async fn ranking_falhas(cli: &Client) -> Res<Vec<(String, i64)>> {
     Ok(cli
         .query(
-            "SELECT fluxo, count(*) AS n FROM execucoes WHERE status='falha' AND inicio > now() - interval '30 days'
-             GROUP BY fluxo ORDER BY n DESC, fluxo LIMIT 15",
+            "SELECT COALESCE(f.nome, e.fluxo), count(*) AS n FROM execucoes e LEFT JOIN fluxos f ON f.slug = e.fluxo
+             WHERE e.status='falha' AND e.inicio > now() - interval '30 days'
+             GROUP BY e.fluxo, f.nome ORDER BY n DESC, e.fluxo LIMIT 15",
             &[],
         )
         .await
@@ -605,8 +606,9 @@ pub async fn ranking_falhas(cli: &Client) -> Res<Vec<(String, i64)>> {
 pub async fn duracao_media(cli: &Client) -> Res<Vec<(String, f64)>> {
     Ok(cli
         .query(
-            "SELECT fluxo, avg(EXTRACT(EPOCH FROM (fim - inicio)))::float8 AS media FROM execucoes
-             WHERE fim IS NOT NULL AND inicio > now() - interval '30 days' GROUP BY fluxo ORDER BY media DESC LIMIT 20",
+            "SELECT COALESCE(f.nome, e.fluxo), avg(EXTRACT(EPOCH FROM (e.fim - e.inicio)))::float8 AS media
+             FROM execucoes e LEFT JOIN fluxos f ON f.slug = e.fluxo
+             WHERE e.fim IS NOT NULL AND e.inicio > now() - interval '30 days' GROUP BY e.fluxo, f.nome ORDER BY media DESC LIMIT 20",
             &[],
         )
         .await

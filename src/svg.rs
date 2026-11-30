@@ -89,7 +89,8 @@ fn eixo_x(s: &mut String, base: f64, rotulos: &[String], largura: f64) {
     for (i, r) in rotulos.iter().enumerate() {
         if i % passo == 0 || (i == n - 1 && (n - 1) % passo > passo / 2) {
             let x = ESQ + largura * (i as f64 + 0.5);
-            let _ = write!(s, "<text x=\"{x:.1}\" y=\"{:.0}\" text-anchor=\"middle\" class=\"txt\">{}</text>", base + 16.0, esc(r));
+            let cls = if (i / passo) % 2 == 1 || i == n - 1 { "txt so-largo" } else { "txt" };
+            let _ = write!(s, "<text x=\"{x:.1}\" y=\"{:.0}\" text-anchor=\"middle\" class=\"{cls}\">{}</text>", base + 16.0, esc(r));
         }
     }
 }

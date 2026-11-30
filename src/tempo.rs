@@ -36,6 +36,20 @@ pub fn curto(d: DateTime<Utc>) -> String {
     d.with_timezone(&Sao_Paulo).format("%d/%m %H:%M").to_string()
 }
 
+/// Duração humana e curta: "45s", "16min", "2h05".
+pub fn duracao_curta(seg: f64) -> String {
+    let t = seg.round().max(0.0) as i64;
+    if t >= 3600 {
+        let m = (t % 3600 + 30) / 60;
+        let (h, m) = if m == 60 { (t / 3600 + 1, 0) } else { (t / 3600, m) };
+        format!("{h}h{m:02}")
+    } else if t >= 60 {
+        format!("{}min", (t + 30) / 60)
+    } else {
+        format!("{t}s")
+    }
+}
+
 #[cfg(test)]
 mod testes {
     use super::*;
@@ -68,5 +82,13 @@ mod testes {
     fn exato_usa_sao_paulo() {
         assert_eq!(exato(agora()), "30/11/2026 12:00:00");
         assert_eq!(curto(agora()), "30/11 12:00");
+    }
+
+    #[test]
+    fn duracao_curta_formata() {
+        assert_eq!(super::duracao_curta(40.0), "40s");
+        assert_eq!(super::duracao_curta(959.8), "16min");
+        assert_eq!(super::duracao_curta(7500.0), "2h05");
+        assert_eq!(super::duracao_curta(7199.0), "2h00");
     }
 }

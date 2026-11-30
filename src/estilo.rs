@@ -30,7 +30,7 @@ h3{font-size:15px;margin:0}
 .ic{width:1em;height:1em;flex:none;vertical-align:-.12em}
 
 /* layout */
-.lateral{position:fixed;inset:0 auto 0 0;width:236px;background:var(--surf);border-right:1px solid var(--borda);display:flex;flex-direction:column;padding:16px 12px;gap:18px;z-index:10}
+.lateral{position:sticky;top:0;height:100vh;flex:none;width:236px;background:var(--surf);border-right:1px solid var(--borda);display:flex;flex-direction:column;padding:16px 12px;gap:18px;z-index:10}
 .marca{display:flex;align-items:center;gap:10px;color:var(--tx);text-decoration:none;font-weight:650;font-size:17px;letter-spacing:-.01em;padding:4px 8px;min-height:44px}
 .marca .logo{width:30px;height:30px;border-radius:8px;background:var(--acc);color:var(--acc-tx);display:grid;place-items:center}
 .marca .logo svg{width:19px;height:19px}
@@ -40,13 +40,15 @@ h3{font-size:15px;margin:0}
 .nav:hover,.lateral .sair button:hover{background:var(--surf2);color:var(--tx)}
 .nav[aria-current=page]{background:var(--surf2);color:var(--tx);font-weight:650;box-shadow:inset 3px 0 0 var(--acc)}
 .lateral form{margin:0}
-.conteudo{margin-left:236px;padding:28px 32px 56px;max-width:1240px}
+.conteudo{flex:1;min-width:0;padding:28px 32px 56px;max-width:1240px}
 .cab{display:flex;flex-direction:column;gap:4px;margin-bottom:20px}
 .cab p{margin:0;color:var(--mudo);max-width:68ch}
 .voltar{display:inline-flex;align-items:center;gap:6px;min-height:44px;color:var(--mudo);text-decoration:none;margin:-10px 0 0 -4px;padding:0 4px}
 .voltar:hover{color:var(--tx)}
+@media (min-width:769px){body:has(.lateral){display:flex;align-items:flex-start}}
 @media (max-width:768px){
- .lateral{position:sticky;top:0;inset:auto;width:auto;flex-direction:row;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:0 8px;padding:6px 12px;border-right:0;border-bottom:1px solid var(--borda)}
+ body:has(.lateral){display:block}
+ .lateral{position:sticky;top:0;height:auto;inset:auto;width:auto;flex-direction:row;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:0 8px;padding:6px 12px;border-right:0;border-bottom:1px solid var(--borda)}
  .marca{min-height:44px}
  .lateral nav{order:3;flex:0 0 100%;flex-direction:row;gap:4px;padding:2px 0 6px}
  .nav{flex:1;justify-content:center;padding:0 4px;font-size:13.5px;gap:5px;white-space:nowrap}
@@ -54,7 +56,7 @@ h3{font-size:15px;margin:0}
  .nav[aria-current=page]{box-shadow:inset 0 -3px 0 var(--acc);border-radius:8px 8px 4px 4px}
  .lateral .sair{order:2}
  .lateral .sair button{width:auto;padding:0 10px}
- .conteudo{margin-left:0;padding:18px 16px 48px}
+ .conteudo{padding:18px 16px 48px}
  h1{font-size:21px}
 }
 
@@ -139,9 +141,13 @@ label{font-weight:550}
 .legenda i{width:12px;height:12px;border-radius:3px;display:inline-block}
 .rolagem{overflow-x:auto;max-width:100%}
 .rolagem:focus-visible{outline-offset:-2px}
-.rolagem .grafico{min-width:560px}
-.rolagem::after{content:"Arraste para o lado para ver o gráfico inteiro";display:none;font-size:12px;color:var(--mudo);padding:6px 2px 0}
-@media(max-width:640px){.rolagem::after{display:block}}
+.hbarras{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
+.hbarras li{display:grid;grid-template-columns:minmax(90px,200px) minmax(0,1fr) 56px;align-items:center;gap:10px;font-size:13px}
+.hn{color:var(--mudo);text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ht{background:var(--surf2);border-radius:3px;height:16px;display:block;overflow:hidden}
+.hb{display:block;height:100%;background:var(--c-barra);border-radius:3px}
+.hv{font-weight:600;font-variant-numeric:tabular-nums}
+@media(max-width:640px){.hbarras li{grid-template-columns:minmax(0,1fr) 52px;gap:2px 8px}.hbarras .hn{grid-column:1/-1;text-align:left}.hbarras .ht{grid-column:1}.hbarras .hv{grid-column:2;text-align:right}.grafico .txt{font-size:15px}.grafico .num{font-size:13px}.grafico .so-largo{display:none}}
 .grafico{width:100%;height:auto;display:block}
 .grafico .txt{fill:var(--mudo);font-size:12px}.grafico .num{fill:var(--tx);font-size:10.5px;font-weight:600}.grafico .val{fill:var(--tx)}
 .grafico .eixo{stroke:var(--forte)}.grafico .grade{stroke:var(--borda);stroke-dasharray:3 3}
