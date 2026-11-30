@@ -99,13 +99,15 @@ pub fn classificar(
                 .and_then(|d| DateTime::parse_from_rfc3339(d).ok())
                 .map(fmt);
             saida = Some((cod, data));
+        } else if linha.starts_with("== ") && linha.contains("pausado no Tower") {
+            pulada = true;
         } else if linha.starts_with("== ") && inicio.is_none() {
             if let Some(d) = data_apos(linha, "== ") {
                 if let Ok(dt) = DateTime::parse_from_rfc3339(d) {
                     inicio = Some(fmt(dt));
                 }
             }
-        } else if linha.contains("outra rotina rodando") {
+        } else if linha.contains("outra rotina rodando") || linha.contains("pausado no Tower") {
             pulada = true;
         }
     }

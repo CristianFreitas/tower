@@ -132,3 +132,12 @@ fn log_final_limita_linhas_e_bytes() {
     assert!(!r.contains('\u{FFFD}'));
     assert!(parse::log_final(&[0xff, b'a']).contains('a'));
 }
+
+#[test]
+fn pausado_no_tower_vira_pulada() {
+    let txt = b"== 2026-11-30T08:33:47-03:00 ig_lista pausado no Tower, nao rodou\n";
+    let a = agora();
+    let e = parse::classificar("canal-ig-lista", "/x/rotina-2026-11-30-0833-ig_lista.log", txt, a, a, Duration::hours(3))
+        .expect("deve classificar");
+    assert_eq!((e.status.as_str(), e.codigo_saida), ("pulada", None));
+}
