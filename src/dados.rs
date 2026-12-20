@@ -70,6 +70,12 @@ pub struct ExecIn {
     pub log_final: String,
     #[serde(default)]
     pub arquivo: String,
+    /// Custo de IA da execução em dólares, quando o fluxo informa (`TOWER_CUSTO_USD` no log).
+    #[serde(default)]
+    pub custo_usd: Option<f64>,
+    /// Tokens da execução, quando o fluxo informa (`TOWER_TOKENS` no log).
+    #[serde(default)]
+    pub tokens: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -100,6 +106,8 @@ pub fn limpa(s: &str) -> String {
 pub const MAX_ITENS: usize = 500;
 pub const MAX_TEXTO: usize = 128;
 pub const MAX_LOG: usize = 64 * 1024;
+pub const MAX_CUSTO_USD: f64 = 1_000_000.0;
+pub const MAX_TOKENS: i64 = 1_000_000_000_000;
 /// Relógio do agente pode adiantar um pouco; mais que isso é dado errado.
 const TOLERANCIA_FUTURO_MIN: i64 = 5;
 
@@ -136,6 +144,12 @@ pub fn validar(p: &Ingest, agora: DateTime<Utc>) -> Result<(), String> {
         }
         if x.fim.is_some_and(|fim| fim < x.inicio) {
             return Err(format!("execução {}: fim anterior ao inicio", limpa(&x.chave)));
+        }
+        if x.custo_usd.is_some_and(|c| !c.is_finite() || !(0.0..=MAX_CUSTO_USD).contains(&c)) {
+            return Err(format!("execução {}: custo_usd deve ser um número entre 0 e {MAX_CUSTO_USD}", limpa(&x.chave)));
+        }
+        if x.tokens.is_some_and(|t| !(0..=MAX_TOKENS).contains(&t)) {
+            return Err(format!("execução {}: tokens deve ser um inteiro entre 0 e {MAX_TOKENS}", limpa(&x.chave)));
         }
     }
     for b in &p.batimentos {
@@ -238,19 +252,22 @@ pub async fn ingerir(cli: &mut Client, org: Org, p: &Ingest) -> Result<Resultado
         let fim: Vec<Option<DateTime<Utc>>> = execs.iter().map(|x| x.fim).collect();
         let codigo: Vec<Option<i32>> =
             execs.iter().map(|x| x.codigo_saida.map(|c| c.clamp(i32::MIN as i64, i32::MAX as i64) as i32)).collect();
+        let custo: Vec<Option<f64>> = execs.iter().map(|x| x.custo_usd).collect();
+        let tokens: Vec<Option<i64>> = execs.iter().map(|x| x.tokens).collect();
         // O JOIN com fluxos descarta execuções de fluxo desconhecido sem derrubar o lote.
         gravadas = tx
             .execute(
-                "INSERT INTO execucoes (org_id, chave, fluxo, inicio, fim, status, codigo_saida, log_final, arquivo)
-                 SELECT $9::bigint, t.chave, t.fluxo, t.inicio, t.fim, t.status, t.codigo, t.log, t.arq
-                 FROM UNNEST($1::text[], $2::text[], $3::timestamptz[], $4::timestamptz[], $5::text[], $6::int4[], $7::text[], $8::text[])
-                      AS t(chave, fluxo, inicio, fim, status, codigo, log, arq)
+                "INSERT INTO execucoes (org_id, chave, fluxo, inicio, fim, status, codigo_saida, log_final, arquivo, custo_usd, tokens)
+                 SELECT $9::bigint, t.chave, t.fluxo, t.inicio, t.fim, t.status, t.codigo, t.log, t.arq, t.custo::numeric(12,4), t.tokens
+                 FROM UNNEST($1::text[], $2::text[], $3::timestamptz[], $4::timestamptz[], $5::text[], $6::int4[], $7::text[], $8::text[], $10::float8[], $11::int8[])
+                      AS t(chave, fluxo, inicio, fim, status, codigo, log, arq, custo, tokens)
                  JOIN fluxos f ON f.org_id = $9::bigint AND f.slug = t.fluxo
                  ON CONFLICT (org_id, fluxo, chave) DO UPDATE SET inicio=EXCLUDED.inicio, fim=EXCLUDED.fim, status=EXCLUDED.status,
-                   codigo_saida=EXCLUDED.codigo_saida, log_final=EXCLUDED.log_final, arquivo=EXCLUDED.arquivo
+                   codigo_saida=EXCLUDED.codigo_saida, log_final=EXCLUDED.log_final, arquivo=EXCLUDED.arquivo,
+                   custo_usd=COALESCE(EXCLUDED.custo_usd, execucoes.custo_usd), tokens=COALESCE(EXCLUDED.tokens, execucoes.tokens)
                  WHERE execucoes.fluxo = EXCLUDED.fluxo
                    AND NOT (EXCLUDED.status = 'rodando' AND execucoes.status <> 'rodando')",
-                &[&col(|x| &x.chave), &col(|x| &x.fluxo), &inicio, &fim, &col(|x| &x.status), &codigo, &logs, &col(|x| &x.arquivo), &org.0],
+                &[&col(|x| &x.chave), &col(|x| &x.fluxo), &inicio, &fim, &col(|x| &x.status), &codigo, &logs, &col(|x| &x.arquivo), &org.0, &custo, &tokens],
             )
             .await
             .map_err(b)? as usize;
@@ -844,6 +861,7 @@ pub async fn criar_sessao(cli: &Client, usuario_id: i64, org: Org, validade_s: i
         )
         .await
         .map_err(e)?;
+    cli.execute("UPDATE usuarios SET ultimo_login = now() WHERE id = $1", &[&usuario_id]).await.map_err(e)?;
     // Sessões vencidas há mais de um dia saem junto (barato, tem índice).
     cli.execute("DELETE FROM sessoes WHERE expira_em < now() - interval '1 day'", &[]).await.map_err(e)?;
     Ok(r.get(0))
@@ -928,8 +946,9 @@ pub async fn login_bloqueado(cli: &Client, ip: &str) -> Res<bool> {
     Ok(n >= LOGIN_MAX_FALHAS)
 }
 
-pub async fn registrar_falha_login(cli: &Client, ip: &str) -> Res<()> {
-    cli.execute("INSERT INTO login_tentativas (ip) VALUES ($1)", &[&ip]).await.map_err(e)?;
+/// `usuario` é quem existe com o e-mail digitado (para o Security contar por organização); e-mail desconhecido fica sem dono.
+pub async fn registrar_falha_login(cli: &Client, ip: &str, usuario: Option<i64>) -> Res<()> {
+    cli.execute("INSERT INTO login_tentativas (ip, usuario_id) VALUES ($1, $2)", &[&ip, &usuario]).await.map_err(e)?;
     cli.execute("DELETE FROM login_tentativas WHERE em < now() - interval '1 day'", &[]).await.map_err(e)?;
     Ok(())
 }

@@ -5,7 +5,10 @@
 //! Os passos de cada especialista ficam em `reliability.rs` e `devops.rs`.
 
 pub mod devops;
+pub mod finops;
+pub mod operations;
 pub mod reliability;
+pub mod security;
 
 use crate::cofre;
 use crate::dados::{self, Org, Res};
@@ -22,8 +25,17 @@ fn e<E: std::error::Error>(err: E) -> String {
 
 pub const RELIABILITY: &str = "reliability";
 pub const DEVOPS: &str = "devops";
-/// Agentes que existem de verdade (os outros três ainda são proposta).
-pub const LIGAVEIS: [&str; 2] = [RELIABILITY, DEVOPS];
+pub const OPERATIONS: &str = "operations";
+pub const SECURITY: &str = "security";
+pub const FINOPS: &str = "finops";
+/// Os cinco agentes existem de verdade.
+pub const LIGAVEIS: [&str; 5] = [RELIABILITY, DEVOPS, OPERATIONS, SECURITY, FINOPS];
+/// Movidos por incidente.
+pub const POR_INCIDENTE: [&str; 2] = [RELIABILITY, DEVOPS];
+/// Movidos pelo relógio: uma execução por dia na rota de verificação, ou a pedido ("Rodar agora").
+pub const PERIODICOS: [&str; 3] = [OPERATIONS, SECURITY, FINOPS];
+/// Intervalo mínimo entre duas execuções agendadas do mesmo agente.
+pub const INTERVALO_H: i64 = 20;
 /// Teto de uma execução inteira, dentro da rota agendada ou da recepção de confirmação.
 pub const TETO_S: u64 = 20;
 /// Deploys que contam como "na janela": de 1 h antes de o lote abrir até o fim da janela.
@@ -46,7 +58,7 @@ pub async fn ligado(cli: &Client, org: Org, slug: &str) -> Res<bool> {
     Ok(cli.query_opt("SELECT ligado FROM agentes WHERE org_id = $1 AND slug = $2", &[&org.0, &slug]).await.map_err(e)?.is_some_and(|r| r.get(0)))
 }
 
-/// Só Reliability e DevOps podem ser ligados (a tabela também recusa). Grava auditoria.
+/// Só os cinco agentes conhecidos podem ser ligados (a tabela também recusa). Grava auditoria.
 pub async fn definir_ligado(cli: &Client, org: Org, slug: &str, ligar: bool, usuario: i64) -> Res<bool> {
     if !LIGAVEIS.contains(&slug) {
         return Ok(false);
@@ -323,7 +335,8 @@ pub async fn registrar_achado(cli: &Client, org: Org, agente: &str, execucao: Op
         .query_one(
             "INSERT INTO agente_achados (org_id, agente, execucao_id, gravidade, titulo, detalhe, fluxo, chave, criado_em)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-             ON CONFLICT (org_id, agente, chave) WHERE resolvido_em IS NULL DO UPDATE SET titulo = EXCLUDED.titulo, detalhe = EXCLUDED.detalhe, gravidade = EXCLUDED.gravidade
+             ON CONFLICT (org_id, agente, chave) WHERE resolvido_em IS NULL DO UPDATE SET titulo = EXCLUDED.titulo, detalhe = EXCLUDED.detalhe, gravidade = EXCLUDED.gravidade,
+               execucao_id = COALESCE(EXCLUDED.execucao_id, agente_achados.execucao_id)
              RETURNING (xmax = 0)",
             &[&org.0, &agente, &execucao, &a.gravidade, &a.titulo, &a.detalhe, &a.fluxo, &a.chave, &agora],
         )
@@ -462,6 +475,9 @@ pub fn plano(agente: &str, tipo: &str) -> &'static [PassoDef] {
         (RELIABILITY, "atrasado") => &reliability::PASSOS_ATRASO,
         (DEVOPS, "diario") => &devops::PASSOS_DIARIO,
         (DEVOPS, _) => &devops::PASSOS,
+        (OPERATIONS, _) => &operations::PASSOS,
+        (SECURITY, _) => &security::PASSOS,
+        (FINOPS, _) => &finops::PASSOS,
         _ => &[],
     }
 }
@@ -527,7 +543,7 @@ pub async fn processar_org_com_teto(cli: &Client, org: Org, d: &Deps<'_>, agora:
     if ligados.is_empty() {
         return Ok(0);
     }
-    for agente in &ligados {
+    for agente in ligados.iter().filter(|a| POR_INCIDENTE.contains(a)) {
         let tipos: &[&str] = if *agente == RELIABILITY { &["resultado_parcial", "falhou", "atrasado"] } else { &["falhou", "atrasado"] };
         let tipos: Vec<String> = tipos.iter().map(|t| t.to_string()).collect();
         let novos = cli
@@ -547,6 +563,9 @@ pub async fn processar_org_com_teto(cli: &Client, org: Org, d: &Deps<'_>, agora:
     }
     if ligados.contains(&DEVOPS) {
         devops::criar_diario(cli, org, agora).await?;
+    }
+    for agente in ligados.iter().copied().filter(|a| PERIODICOS.contains(a)) {
+        criar_periodica(cli, org, agente, "diario", agora, false).await?;
     }
     let ids: Vec<i64> = cli
         .query(
@@ -719,6 +738,15 @@ async fn executar(cli: &Client, org: Org, id: i64, d: &Deps<'_>, agora: DateTime
         }
     }
     let fim = agora + Duration::milliseconds(inicio.elapsed().as_millis() as i64);
+    if PERIODICOS.contains(&ctx.agente.as_str()) {
+        // Condição que sumiu: o achado aberto que esta execução não confirmou se resolve sozinho.
+        cli.execute(
+            "UPDATE agente_achados SET resolvido_em = $3 WHERE org_id = $1 AND agente = $2 AND resolvido_em IS NULL AND execucao_id IS DISTINCT FROM $4",
+            &[&org.0, &ctx.agente, &fim, &id],
+        )
+        .await
+        .map_err(e)?;
+    }
     let acao = if ctx.tipo == "diario" { "Nada a decidir: o resumo ficou nos achados." } else { "Revisar a análise e decidir. Aprovar só registra a decisão; o agente não executa nada." };
     terminar(cli, id, "concluida", fim, None, Some(acao)).await
 }
@@ -732,8 +760,95 @@ async fn rodar_passo(cli: &Client, org: Org, exec: i64, ordem: i32, c: &Contexto
     match c.agente.as_str() {
         RELIABILITY => reliability::passo(cli, org, exec, ordem, c, d).await,
         DEVOPS => devops::passo(cli, org, exec, ordem, c, d).await,
+        OPERATIONS => operations::passo(cli, org, exec, ordem, c).await,
+        SECURITY => security::passo(cli, org, exec, ordem, c).await,
+        FINOPS => finops::passo(cli, org, exec, ordem, c).await,
         outro => Err(banco(format!("agente sem passos: {outro}"))),
     }
+}
+
+// ---------- agentes periódicos ----------
+
+fn objetivo_periodico(agente: &str) -> &'static str {
+    match agente {
+        OPERATIONS => "Procurar gargalos: duração dos fluxos, execuções paradas, colisões de agenda e atrasos recorrentes.",
+        SECURITY => "Revisar tokens, credenciais, conexões não oficiais, acessos e chamadas de ferramenta negadas.",
+        _ => "Medir o custo do mês: tempo de execução, IA informada pelos fluxos e o uso da própria Tower.",
+    }
+}
+
+/// Cria a execução do dia (`tipo` = `diario`) se a última do agente tem mais de `INTERVALO_H` horas; `forcar` ignora o intervalo
+/// (`manual`, o botão "Rodar agora"). Devolve o id da execução criada.
+pub(crate) async fn criar_periodica(cli: &Client, org: Org, agente: &str, tipo: &str, agora: DateTime<Utc>, forcar: bool) -> Res<Option<i64>> {
+    // Trava por organização e agente: duas chamadas ao mesmo tempo não criam duas execuções.
+    let chave = (org.0 as i32).wrapping_mul(8).wrapping_add(PERIODICOS.iter().position(|a| *a == agente).unwrap_or(0) as i32);
+    let travou: bool = cli.query_one("SELECT pg_try_advisory_lock(8811, $1::int)", &[&chave]).await.map_err(e)?.get(0);
+    if !travou {
+        return Ok(None);
+    }
+    let r = async {
+        let ultima: Option<DateTime<Utc>> = cli.query_one("SELECT max(iniciada_em) FROM agente_execucoes WHERE org_id = $1 AND agente = $2", &[&org.0, &agente]).await.map_err(e)?.get(0);
+        if !forcar && ultima.is_some_and(|u| agora - u < Duration::hours(INTERVALO_H)) {
+            return Ok(None);
+        }
+        criar_execucao(cli, org, agente, objetivo_periodico(agente), tipo, agora.timestamp_micros(), plano(agente, tipo), agora).await
+    }
+    .await;
+    cli.execute("SELECT pg_advisory_unlock(8811, $1::int)", &[&chave]).await.map_err(e)?;
+    r
+}
+
+/// "Rodar agora": cria a execução imediata de um agente periódico ligado e audita. `None` se o agente não é periódico ou está desligado.
+pub async fn rodar_agora(cli: &Client, org: Org, slug: &str, usuario: i64, agora: DateTime<Utc>) -> Res<Option<i64>> {
+    if !PERIODICOS.contains(&slug) || !ligado(cli, org, slug).await? {
+        return Ok(None);
+    }
+    let id = criar_periodica(cli, org, slug, "manual", agora, true).await?;
+    if let Some(id) = id {
+        dados::auditar(cli, org, Some(usuario), None, "agente_rodar_agora", slug, serde_json::json!({ "execucao": id })).await?;
+    }
+    Ok(id)
+}
+
+/// Um registro por ciclo da rota de verificação (o FinOps conta). Guarda 8 dias.
+pub async fn registrar_ciclo(cli: &Client, agora: DateTime<Utc>) -> Res<()> {
+    cli.execute("INSERT INTO ciclos_verificacao (em) VALUES ($1) ON CONFLICT DO NOTHING", &[&agora]).await.map_err(e)?;
+    cli.execute("DELETE FROM ciclos_verificacao WHERE em < $1", &[&(agora - Duration::days(8))]).await.map_err(e)?;
+    Ok(())
+}
+
+/// Ferramentas internas (`tower.*`) que o agente usa em qualquer um dos seus planos, sem repetir. Tudo é leitura.
+pub fn ferramentas_internas(agente: &str) -> Vec<&'static str> {
+    let mut v: Vec<&'static str> = Vec::new();
+    for tipo in ["resultado_parcial", "falhou", "atrasado", "diario"] {
+        for p in plano(agente, tipo) {
+            if p.1.starts_with("tower.") && !v.contains(&p.1) {
+                v.push(p.1);
+            }
+        }
+    }
+    v.sort();
+    v
+}
+
+/// Último passo dos periódicos: conta o que a execução achou e grava o resumo (achado `info`, sempre atualizado).
+pub(crate) async fn passo_resumo(cli: &Client, org: Org, exec: i64, nome: &str, extra: &str) -> Result<Saida, Falha> {
+    let mut c = [0i64; 4];
+    for r in cli
+        .query("SELECT gravidade, count(*) FROM agente_achados WHERE org_id = $1 AND execucao_id = $2 AND resolvido_em IS NULL AND chave <> 'resumo' GROUP BY 1", &[&org.0, &exec])
+        .await
+        .map_err(|x| banco(e(x)))?
+    {
+        let g: String = r.get(0);
+        let i = ["alta", "media", "baixa", "info"].iter().position(|x| *x == g).unwrap_or(3);
+        c[i] = r.get(1);
+    }
+    let total: i64 = c.iter().sum();
+    let texto = format!("{total} achados: {} alta, {} média, {} baixa, {} info", c[0], c[1], c[2], c[3]);
+    let mut s = Saida::ok(texto.clone());
+    let detalhe = if extra.is_empty() { texto.clone() } else { format!("{texto}.\n{extra}") };
+    s.achados.push(NovoAchado { gravidade: "info", titulo: format!("{nome}: resumo da última verificação"), detalhe, fluxo: None, chave: "resumo".into() });
+    Ok(s)
 }
 
 // ---------- leituras comuns aos especialistas ----------

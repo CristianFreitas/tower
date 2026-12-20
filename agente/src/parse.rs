@@ -18,6 +18,12 @@ pub struct Execucao {
     pub codigo_saida: Option<i64>,
     pub log_final: String,
     pub arquivo: String,
+    /// Última linha `TOWER_CUSTO_USD=<n>` do log (custo de IA que o fluxo informa).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custo_usd: Option<f64>,
+    /// Última linha `TOWER_TOKENS=<n>` do log.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -44,6 +50,11 @@ pub fn chave(caminho: &str, inicio: &str) -> String {
     let mut h = Sha256::new();
     h.update(format!("{caminho}|{inicio}").as_bytes());
     h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Valor da última linha `CHAVE=valor` do log inteiro (não só do trecho enviado), sem espaços ao redor.
+pub fn valor_do_log(bytes: &[u8], prefixo: &str) -> Option<String> {
+    String::from_utf8_lossy(bytes).lines().rev().find_map(|l| l.trim().strip_prefix(prefixo).map(|v| v.trim().to_string()))
 }
 
 /// Últimas 200 linhas, no máximo 64 KiB, UTF-8 com perda, sem segredos óbvios (`redigir`).
@@ -135,6 +146,8 @@ pub fn classificar(
         codigo_saida: codigo,
         log_final: log_final(conteudo),
         arquivo: caminho.to_string(),
+        custo_usd: valor_do_log(conteudo, "TOWER_CUSTO_USD=").and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite() && *v >= 0.0),
+        tokens: valor_do_log(conteudo, "TOWER_TOKENS=").and_then(|v| v.parse::<i64>().ok()).filter(|v| *v >= 0),
     })
 }
 

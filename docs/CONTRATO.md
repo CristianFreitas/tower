@@ -14,11 +14,17 @@ Corpo:
                    "inicio": "2026-11-30T09:00:07-03:00", "fim": "2026-11-30T09:12:40-03:00" | null,
                    "status": "sucesso" | "falha" | "rodando" | "pulada",
                    "codigo_saida": 0 | null, "log_final": "<últimas 200 linhas, máx 64 KiB>",
-                   "arquivo": "/caminho/do/log" } ],
+                   "arquivo": "/caminho/do/log",
+                   "custo_usd": 0.42, "tokens": 18500 } ],
   "batimentos": [ { "fluxo": "axapps-atendente", "visto_em": "2026-11-30T10:05:00-03:00" } ],
   "mudancas": [ { "projeto": "axapps", "sha": "a1b2c3d", "em": "2026-11-30T08:40:00-03:00", "mensagem": "ajusta o diario (ate 120 caracteres)" } ] }
 - fluxos: upsert por slug (não apaga campos do painel: pausado, notas). `descricao` é opcional: quando vem (não vazia), sobrescreve a do painel; quando falta, mantém a existente.
 - execucoes: upsert por chave (rodando -> sucesso/falha atualiza a mesma linha).
+- custo de IA (opcional, por execução): `custo_usd` (número entre 0 e 1.000.000) e `tokens` (inteiro entre 0 e 10^12). O fluxo informa
+  escrevendo no log linhas `TOWER_CUSTO_USD=<n>` e `TOWER_TOKENS=<n>` (ponto decimal); o agente local lê a **última ocorrência** de cada
+  uma no log inteiro (não só nas últimas 200 linhas), ignora valor inválido ou negativo e envia só os campos que achou. Reenviar a mesma
+  execução sem os campos não apaga o que já foi gravado. O FinOps soma por mês e por fluxo; sem o dado, mostra "nenhum fluxo informa".
+  Valor fora da faixa: 400 com o motivo.
 - batimentos: atualiza ultimo_batimento do fluxo (fluxos sem marcador de execução).
 - mudancas: commits recentes do diretório do fluxo, lidos pelo agente com `git -C <dir> log --since=30.days --no-merges`
   (diretório do `cd <dir>` do `comando`; sem `cd`, o do `log_glob` subindo até achar `.git`). Só projeto, `sha` (7 caracteres),

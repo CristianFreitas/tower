@@ -17,9 +17,9 @@ pub(super) struct Agente {
 pub(super) const AGENTES: &[Agente] = &[
     Agente { slug: "reliability", nome: "Reliability", oferta: "piloto", rotulo: "Piloto", resumo: "Em falha, atraso ou lote parcial: lê o erro, compara com o último sucesso, conta a recorrência e escreve fatos, hipóteses e incertezas.", faz: "Lê fluxos, execuções, incidentes, mudanças e GitHub (só leitura). Sugere; aprovar só registra." },
     Agente { slug: "devops", nome: "DevOps", oferta: "piloto", rotulo: "Piloto", resumo: "Liga cada falha ou atraso às mudanças do projeto nas 24 h antes, procura causa comum em outros fluxos e resume as mudanças do dia.", faz: "Lê mudanças (git), execuções e, com credencial liberada, deploys do GitHub (só leitura). Hipótese de baixa confiança; sugere, nunca age." },
-    Agente { slug: "operations", nome: "Operations", oferta: "planejado", rotulo: "Planejado", resumo: "Quando ligar: aponta gargalos na fila e chamadas dos outros fluxos que vencem sempre no mesmo horário.", faz: "Proposta, sem código." },
-    Agente { slug: "security", nome: "Security", oferta: "planejado", rotulo: "Planejado", resumo: "Quando ligar: revisa permissões e chamadas dos agentes. Hoje as regras de acesso são fixas.", faz: "Proposta, sem código." },
-    Agente { slug: "finops", nome: "FinOps", oferta: "planejado", rotulo: "Planejado", resumo: "Quando ligar: mede o custo de infraestrutura e de IA, inclusive dos agentes. Hoje só o total do mês.", faz: "Proposta, sem código." },
+    Agente { slug: "operations", nome: "Operations", oferta: "piloto", rotulo: "Piloto", resumo: "Uma vez por dia procura gargalos: fluxos que ficaram mais lentos (p90 de 7 dias contra os 30 anteriores), rodando além do normal, parados na fila, com agenda colidindo ou atrasando sempre.", faz: "Lê fluxos, execuções, agendas e incidentes (só leitura). Sugere; nunca roda nem pausa nada." },
+    Agente { slug: "security", nome: "Security", oferta: "piloto", rotulo: "Piloto", resumo: "Uma vez por dia revisa tokens, credenciais do cofre, conexão não oficial (WhatsApp Web), logins falhos, membros parados e chamadas de ferramenta negadas.", faz: "Lê tokens, cofre, acessos e a trilha de chamadas (só leitura). Nunca mostra segredo, hash nem IP completo." },
+    Agente { slug: "finops", nome: "FinOps", oferta: "piloto", rotulo: "Piloto", resumo: "Uma vez por dia mede o tempo de execução por fluxo no mês, projeta o mês, soma o custo de IA que os fluxos informam, conta o uso da própria Tower e compara com o mês anterior.", faz: "Lê execuções, custo informado e ciclos de verificação (só leitura). Custo do agente: US$ 0,00." },
 ];
 
 fn selo_oferta(a: &Agente) -> Markup {
@@ -47,7 +47,7 @@ fn proxima(a: &Agente) -> &'static str {
     match a.slug {
         "reliability" => "quando um incidente abrir",
         "devops" => "quando um incidente abrir, e o resumo do dia",
-        _ => "sem horário",
+        _ => "uma vez por dia, na verificação (ou em Rodar agora)",
     }
 }
 
@@ -114,7 +114,7 @@ pub(super) async fn agentes_pagina(State(st): S, p: Painel) -> Response {
         div class="cab" {
             span class="migalha" { "Oferta de agentes" }
             h1 { "Agentes" }
-            p { "Cinco agentes, cada um com um estado de oferta honesto. Hoje Reliability e DevOps existem como piloto e trabalham com o que a Tower já recebe; todos só leem e sugerem." }
+            p { "Cinco agentes, cada um com um estado de oferta honesto. Os cinco existem como piloto e trabalham com o que a Tower já recebe: Reliability e DevOps entram por incidente; Operations, Security e FinOps rodam uma vez por dia. Todos só leem e sugerem." }
         }
         div class="lista-ag" {
             @for a in AGENTES {
@@ -148,6 +148,8 @@ const PODE_LER: &[(&str, &str)] = &[
     ("Incidentes", "esperado, confirmado e linha do tempo"),
     ("Confiabilidade", "sucesso em 7 e 30 dias e tempo até recuperar"),
     ("GitHub dos repositórios liberados", "deploys, execuções de CI e comparação de commits, só leitura"),
+    ("Tokens, cofre e acessos (Security)", "nome, escopo, validade e uso; nunca o segredo, o hash nem o IP completo"),
+    ("Custo informado e uso da Tower (FinOps)", "tempo de execução, custo e tokens que o fluxo informa, ciclos de verificação"),
 ];
 
 const BLOQUEADO: &[(&str, &str)] = &[
@@ -180,6 +182,8 @@ pub(super) async fn permissoes_pagina(State(st): S, p: Painel) -> Response {
                 section class="painel" {
                     h2 { (a.nome) " " (selo_oferta(a)) }
                     @if a.oferta == "piloto" {
+                        @let internas = ag::ferramentas_internas(a.slug);
+                        p class="mudo" { "Ferramentas internas que usa (tudo só leitura): " @for (i, t) in internas.iter().enumerate() { @if i > 0 { ", " } code { (t) } } "." }
                         ul class="perm" {
                             @for (t, d) in PODE_LER { li class="sim" { span { "Pode ler" } div { (t) small { (d) } } } }
                             @for (t, d) in BLOQUEADO { li class="nao" { span { "Bloqueado" } div { (t) small { (d) } } } }
@@ -428,11 +432,20 @@ pub(super) async fn agente_pagina(State(st): S, p: Painel, Path(slug): Path<Stri
         None => tenta!(ag::ultima(&cli, p.org(), a.slug).await),
     };
     let sub = "Objetivo, passo, ferramentas com a credencial usada, evidências, custo e próxima ação. Sempre à vista, nunca uma caixa preta.";
+    let periodico = ag::PERIODICOS.contains(&a.slug);
     let controle = html! {
+        @if pode && periodico && ligado {
+            form class="painel" method="post" action=(format!("/agentes/{slug}/rodar")) {
+                h2 { "Rodar agora" }
+                p class="mudo" { "A verificação diária já roda sozinha (se a última execução tem mais de 20 h). Aqui você pede uma execução imediata; fica na auditoria." }
+                button type="submit" { "Rodar agora" }
+            }
+        }
         @if pode {
             form class="painel" method="post" action=(format!("/agentes/{slug}/ligar")) {
                 h2 { (a.nome) (if ligado { " ligado nesta organização" } else { " desligado nesta organização" }) }
-                p class="mudo" { "Ao abrir um incidente (falha, atraso ou lote parcial), o agente investiga com o que a Tower já recebe e escreve a análise. Só lê e sugere; sem IA, custo zero." }
+                @if periodico { p class="mudo" { "Uma vez por dia o agente lê o que a Tower já recebe e escreve os achados. Só lê e sugere; sem IA, custo zero." } }
+                @else { p class="mudo" { "Ao abrir um incidente (falha, atraso ou lote parcial), o agente investiga com o que a Tower já recebe e escreve a análise. Só lê e sugere; sem IA, custo zero." } }
                 input type="hidden" name="ligado" value=(if ligado { "0" } else { "1" });
                 button type="submit" { (if ligado { "Desligar o agente" } else { "Ligar o agente" }) }
             }
@@ -454,8 +467,9 @@ pub(super) async fn agente_pagina(State(st): S, p: Painel, Path(slug): Path<Stri
                 @if let Some(x) = escolhida {
                     p { b { "Última execução" } br; (quando(x.terminada_em.unwrap_or(x.iniciada_em), agora)) " · " (x.objetivo) " · " (x.evidencias.len()) " evidências · US$ 0,00 (sem IA)" }
                     p { a href=(format!("/agentes/{slug}?execucao={}", x.id)) { "Ver última execução" } }
-                } @else { p { "Nenhuma execução ainda. O agente roda quando um incidente abre." } }
-                p { b { "Próxima." } " Sem horário fixo: entra " (proxima(a)) ". " b { "Nada em andamento." } " Nenhuma ferramenta sendo chamada." }
+                } @else if periodico { p { "Nenhuma execução ainda. O agente roda na próxima verificação, ou agora em Rodar agora." } }
+                @else { p { "Nenhuma execução ainda. O agente roda quando um incidente abre." } }
+                p { b { "Próxima." } @if periodico { " Entra " (proxima(a)) ". " } @else { " Sem horário fixo: entra " (proxima(a)) ". " } b { "Nada em andamento." } " Nenhuma ferramenta sendo chamada." }
             }
         }
         @if let Some(x) = completo { (bloco_vivo(x, agora, pode, dono, &slug)) }
@@ -488,6 +502,20 @@ pub(super) async fn agente_ligar(State(st): S, p: Painel, Path(slug): Path<Strin
         return pagina_erro(StatusCode::BAD_REQUEST, "Este agente não pode ser ligado hoje.");
     }
     Redirect::to(&format!("/agentes/{slug}")).into_response()
+}
+
+pub(super) async fn agente_rodar(State(st): S, p: Painel, Path(slug): Path<String>) -> Response {
+    exigir!(p, Papel::Operador);
+    let cli = cli!(st);
+    let agora = st.agora();
+    match tenta!(ag::rodar_agora(&cli, p.org(), &slug, p.usuario(), agora).await) {
+        Some(id) => {
+            let d = ag::Deps { chave: st.chave_cofre(), github: &st.github };
+            tenta!(ag::processar_org(&cli, p.org(), &d, agora).await);
+            Redirect::to(&format!("/agentes/{slug}?execucao={id}")).into_response()
+        }
+        None => pagina_erro(StatusCode::BAD_REQUEST, "Este agente não roda sob demanda ou está desligado."),
+    }
 }
 
 pub(super) async fn agente_pausar(State(st): S, p: Painel, Path((slug, id)): Path<(String, i64)>) -> Response {

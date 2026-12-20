@@ -142,3 +142,17 @@ fn pausado_no_tower_vira_pulada() {
         .expect("deve classificar");
     assert_eq!((e.status.as_str(), e.codigo_saida), ("pulada", None));
 }
+
+#[test]
+fn le_custo_e_tokens_do_log_pela_ultima_ocorrencia() {
+    let agora = agora();
+    let log = "== 2026-12-20T09:00:00-03:00 inicio\nTOWER_CUSTO_USD=0.50\nTOWER_TOKENS=1000\nmeio\nTOWER_CUSTO_USD=1.25\n  TOWER_TOKENS=2500  \n== EXIT=0 2026-12-20T09:05:00-03:00\n";
+    let e = parse::classificar("f", "/x/a.log", log.as_bytes(), agora, agora, Duration::hours(2)).expect("execução");
+    assert_eq!((e.custo_usd, e.tokens), (Some(1.25), Some(2500)));
+    // o JSON só leva os campos quando existem
+    assert!(serde_json::to_string(&e).unwrap().contains("\"custo_usd\":1.25"));
+    let sem = "== 2026-12-20T09:00:00-03:00 inicio\nTOWER_CUSTO_USD=abc\nTOWER_TOKENS=-3\n== EXIT=0 2026-12-20T09:05:00-03:00\n";
+    let e = parse::classificar("f", "/x/b.log", sem.as_bytes(), agora, agora, Duration::hours(2)).expect("execução");
+    assert_eq!((e.custo_usd, e.tokens), (None, None));
+    assert!(!serde_json::to_string(&e).unwrap().contains("custo_usd"));
+}

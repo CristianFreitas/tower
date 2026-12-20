@@ -82,6 +82,7 @@ pub fn router(estado: Arc<Estado>) -> Router {
         .route("/agentes/{slug}", get(agentes::agente_pagina))
         .route("/agentes/{slug}/fragmento", get(agentes::agente_fragmento))
         .route("/agentes/{slug}/ligar", post(agentes::agente_ligar))
+        .route("/agentes/{slug}/rodar", post(agentes::agente_rodar))
         .route("/agentes/{slug}/execucoes/{id}/pausar", post(agentes::agente_pausar))
         .route("/agentes/{slug}/execucoes/{id}/retomar", post(agentes::agente_retomar))
         .route("/permissoes", get(agentes::permissoes_pagina))
@@ -636,7 +637,7 @@ async fn login_enviar(State(st): S, headers: HeaderMap, Form(f): Form<LoginForm>
         None => Vec::new(),
     };
     let (Some(u), true, false) = (&usuario, certa, orgs.is_empty()) else {
-        tenta!(dados::registrar_falha_login(&cli, &ip).await);
+        tenta!(dados::registrar_falha_login(&cli, &ip, usuario.as_ref().map(|u| u.id)).await);
         // Falha de quem existe fica na auditoria de cada organização dele (e-mail desconhecido só conta no limite por IP).
         if let Some(u) = &usuario {
             for (org, _, _) in &orgs {
@@ -1792,6 +1793,9 @@ async fn api_verificar(State(st): S) -> Response {
         Ok(c) => c,
         Err(m) => return json_erro_interno(&m),
     };
+    if let Err(m) = crate::agentes::registrar_ciclo(&cli, st.agora()).await {
+        eprintln!("ciclo: {m}");
+    }
     let resultado = alertas::verificar(&mut cli, st.agora(), st.cfg().retencao_dias, st.notificador.as_ref()).await;
     if resultado.is_ok() {
         let deps = crate::agentes::Deps { chave: st.chave_cofre(), github: &st.github };
