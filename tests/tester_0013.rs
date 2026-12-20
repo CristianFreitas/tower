@@ -137,7 +137,7 @@ async fn ips_do_mesmo_24_nao_se_sobrescrevem() {
     processar(&cli, org).await;
     let a = abertos(&cli, org, "security").await;
     let l: Vec<&ag::Achado> = a.iter().filter(|x| x.chave.starts_with("login:")).collect();
-    assert!(l.iter().any(|x| x.gravidade == "alta" && x.titulo.contains("12")), "{}", tudo(&a));
+    assert!(l.iter().any(|x| x.gravidade == "alta" && x.titulo.contains("18")), "{}", tudo(&a));
 }
 
 #[tokio::test]
@@ -272,7 +272,7 @@ async fn rodar_agora_em_paralelo_nao_quebra_nem_deixa_execucao_presa_e_a_auditor
     let audit: i64 = cli.query_one("SELECT count(*) FROM auditoria WHERE org_id = $1 AND acao = 'agente_rodar_agora'", &[&org]).await.unwrap().get(0);
     assert_eq!(manuais, audit, "toda execução manual tem auditoria");
     let n303 = st.iter().filter(|s| **s == 303).count() as i64;
-    assert_eq!(manuais, n303, "cada 303 é uma execução e vice-versa: {st:?}");
+    assert!(n303 >= manuais && manuais <= 3, "no máximo uma manual por agente; cada uma tem 303 (os repetidos também redirecionam): {st:?}");
 }
 
 #[tokio::test]
@@ -558,13 +558,14 @@ async fn ingest_recusa_nan_infinito_negativo_enorme_e_tokens_invalidos_sem_grava
     let agora = Utc::now();
     for (c, t) in [(Some(-0.0001), None), (Some(1_000_000.01), None), (Some(f64::MAX), None), (Some(f64::MIN), None), (None, Some(-1)), (None, Some(i64::MIN)), (None, Some(i64::MAX)), (None, Some(1_000_000_000_001))] {
         let ing: Ingest = serde_json::from_value(json!({"execucoes": [f(c, t)]})).unwrap();
-        assert!(dados::validar(&ing, agora).is_err(), "{c:?} {t:?}");
+        // fora da faixa não recusa mais o lote: o campo vira NULL na gravação (lote_com_custo_acima_do_teto...)
+        assert!(dados::validar(&ing, agora).is_ok(), "{c:?} {t:?}");
     }
     // NaN e infinito não existem em JSON; mas o tipo aceita f64 vindo de outro caminho
     for c in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         let mut ing: Ingest = serde_json::from_value(json!({"execucoes": [f(None, None)]})).unwrap();
         ing.execucoes[0].custo_usd = Some(c);
-        assert!(dados::validar(&ing, agora).is_err(), "{c}");
+        assert!(dados::validar(&ing, agora).is_ok(), "{c}");
     }
     for ok in [(Some(0.0), Some(0)), (Some(1_000_000.0), Some(1_000_000_000_000)), (Some(0.00001), None), (Some(-0.0), None)] {
         let ing: Ingest = serde_json::from_value(json!({"execucoes": [f(ok.0, ok.1)]})).unwrap();

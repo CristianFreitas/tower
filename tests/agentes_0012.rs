@@ -200,7 +200,7 @@ async fn devops_liga_a_mudanca_da_janela_como_hipotese_e_acha_causa_comum() {
     let inc = incidente_falhou(&cli, c.org, "job-d").await;
     let x = ag::do_incidente_de(&cli, Org(c.org), "devops", inc).await.unwrap().expect("execução do DevOps");
     assert_eq!(x.estado, "concluida", "{:?}", x.erro);
-    assert!(x.passos[1].resultado.as_deref().unwrap().starts_with("1 mudanças no projeto pd"), "{:?}", x.passos[1].resultado);
+    assert!(x.passos[1].resultado.as_deref().unwrap().starts_with("1 mudança no projeto pd"), "{:?}", x.passos[1].resultado);
     assert!(x.evidencias.iter().any(|e| e.descricao.contains("abc1234") && e.descricao.contains("troca o cliente http")));
     assert!(!x.evidencias.iter().any(|e| e.descricao.contains("0ddba11")));
     assert_eq!(x.passos[2].estado, "pulado");

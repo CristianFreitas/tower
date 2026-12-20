@@ -128,7 +128,7 @@ async fn operations_cada_regra_gera_o_achado_certo_e_resolve_quando_some() {
     ingerir(&mut cli, org, serde_json::json!({
         "fluxos": [fl("lento", "p-lento", "0 9 * * *"), fl("estavel", "p-est", "0 9 * * *"), fl("pouco", "p-pouco", "0 9 * * *"), fl("alem", "p-alem", "0 9 * * *"),
                    fl("parado", "p-par", "0 9 * * *"), fl("invade", "p-inv", "*/10 * * * *"),
-                   fl("col-a", "pc", "*/15 * * * *"), fl("col-b", "pc", "*/15 * * * *"), fl("col-c", "pc", "7 * * * *"), fl("solo", "ps", "*/15 * * * *"),
+                   fl("col-a", "pc", "0 9 * * *"), fl("col-b", "pc", "*/15 * * * *"), fl("col-c", "pc", "7 * * * *"), fl("solo", "ps", "*/15 * * * *"),
                    fl("recorrente", "p-rec", "0 9 * * *"), fl("unico", "p-uni", "0 9 * * *")],
         "execucoes": execs
     })).await;
@@ -339,7 +339,7 @@ async fn finops_soma_projeta_le_custo_de_ia_e_compara_com_o_mes_anterior() {
     let a = abertos(&cli, org, "finops").await;
     assert_eq!(chaves(&a), vec!["comparacao", "custo_ia", "projecao", "resumo", "top5", "tower"], "{}", tudo(&a));
     let top = achado(&a, "top5");
-    assert!(top.detalhe.starts_with("1. f-a: 3h00 em 3 execuções (86% do total)") && top.detalhe.contains("2. f-b: 30min em 1 execuções"), "{}", top.detalhe);
+    assert!(top.detalhe.starts_with("1. f-a: 3h00 em 3 execuções (86% do total)") && top.detalhe.contains("2. f-b: 30min em 1 execução "), "{}", top.detalhe);
     assert!(achado(&a, "projecao").titulo.starts_with("Projeção do mês: "));
     let ia = achado(&a, "custo_ia");
     assert!(ia.titulo.contains("US$ 3,00") && ia.titulo.contains("5.000 tokens"), "{}", ia.titulo);
@@ -349,7 +349,7 @@ async fn finops_soma_projeta_le_custo_de_ia_e_compara_com_o_mes_anterior() {
     // sem dado de IA e sem mês anterior: o agente diz isso em vez de inventar
     let a = abertos(&cli, sem, "finops").await;
     assert!(achado(&a, "custo_ia").titulo.contains("nenhum fluxo informa") && achado(&a, "custo_ia").detalhe.contains("TOWER_CUSTO_USD"));
-    assert!(achado(&a, "comparacao").titulo.contains("sem dados"));
+    assert!(achado(&a, "comparacao").titulo.contains("sem base de comparação"));
     assert!(!tudo(&a).contains("f-a"));
 }
 
@@ -396,7 +396,11 @@ async fn ingest_guarda_custo_e_tokens_e_recusa_valor_invalido() {
         let mut e = ex("ia", "k2", t - Duration::minutes(5), 60, "sucesso");
         e[campo] = valor;
         let ing: Ingest = serde_json::from_value(serde_json::json!({"execucoes": [e]})).unwrap();
-        assert!(matches!(dados::ingerir(&mut cli, Org(org), &ing).await, Err(dados::ErroIngest::Invalido(_))), "{campo}");
+        // fora da faixa: a execução entra e o campo fica NULL (o lote não é recusado)
+        assert!(dados::ingerir(&mut cli, Org(org), &ing).await.is_ok(), "{campo}");
+        let r = cli.query_one("SELECT custo_usd::float8, tokens FROM execucoes WHERE org_id = $1 AND chave = 'k2'", &[&org]).await.unwrap();
+        assert_eq!((r.get::<_, Option<f64>>(0), r.get::<_, Option<i64>>(1)), (None, None), "{campo}");
+        cli.execute("DELETE FROM execucoes WHERE org_id = $1 AND chave = 'k2'", &[&org]).await.unwrap();
     }
 }
 
@@ -425,7 +429,8 @@ async fn os_tres_rodam_uma_vez_por_dia_e_rodar_agora_e_auditado_e_negado_ao_leit
     for a in ag::PERIODICOS {
         assert_eq!(contar_exec(&cli, org, a).await, 2, "{a}: passou de 20 h");
     }
-    // Rodar agora pelo painel
+    // Rodar agora pelo painel (as execuções acima são de agora: envelhece para passar dos 5 min)
+    envelhecer(&cli, org).await;
     let app = router(Estado::com_github(Ok(cfg(&u)), "http://127.0.0.1:1"));
     let (op, _) = sessao_com_papel(&u, org, "operador").await;
     let (leitor, _) = sessao_com_papel(&u, org, "leitor").await;
