@@ -734,18 +734,20 @@ async fn fluxo_pagina(State(st): S, p: Painel, Path(slug): Path<String>, Query(q
     let corpo = html! {
         a class="voltar" href="/" { "← Operação" }
         @if let Some(a) = q.aviso.as_deref().and_then(texto_aviso) { p class="aviso" role="status" { (a) } }
-        div class="painel" {
-            div class="cab" style="margin-bottom:0" {
-                p class="mudo" style="font-size:14px" { (if f.projeto.is_empty() { "Sem projeto" } else { f.projeto.as_str() }) }
+        div class="cab-op" {
+            div {
+                p class="migalha" { a href="/" { "Operação" } " · " (if f.projeto.is_empty() { "sem projeto" } else { f.projeto.as_str() }) @if p.info.demo { span class="fic" { "Cenário simulado" } } }
                 h1 { (f.nome) }
+                @if !f.descricao.trim().is_empty() { p { (f.descricao) } }
             }
-            div class="pilulas" style="margin-top:10px" {
-                (pilula_status(ultimo.map(|u| u.status.as_str())))
-                @if atras { (pilula("atrasado")) }
+            div class="pilulas" {
                 @if f.pausado { (pilula("pausado")) }
+                @else if atras { (pilula("atrasado")) span class="mudo" { "último ciclo " (quando_opt(ultimo.map(|u| u.inicio).max(f.ultimo_batimento), agora)) } }
+                (pilula_status(ultimo.map(|u| u.status.as_str())))
                 @if pendente { (pilula("pendente")) span class="mudo" { "comando aguardando o agente" } }
             }
-            @if !f.descricao.trim().is_empty() { p class="descricao" { (f.descricao) } }
+        }
+        div class="painel" {
             dl class="ficha" {
                 @if !f.agenda.trim().is_empty() {
                     dt { "Agenda" } dd { (agenda::descrever(&f.agenda)) " " code title="Expressão cron, fuso America/Sao_Paulo" { (f.agenda) } }
@@ -763,7 +765,7 @@ async fn fluxo_pagina(State(st): S, p: Painel, Path(slug): Path<String>, Query(q
                 @if pendente {
                     button class="primario" type="button" disabled { "Rodar agora" }
                 } @else {
-                    a class="botao primario" href=(format!("{base}/rodar")) { "Rodar agora" }
+                    a class="botao sinal" href=(format!("{base}/rodar")) { "Rodar agora" }
                 }
             } }
         }
@@ -797,21 +799,17 @@ async fn fluxo_pagina(State(st): S, p: Painel, Path(slug): Path<String>, Query(q
                 (legenda(&[("s-sucesso", "90% ou mais"), ("s-rodando", "60% a 89%"), ("s-falha", "abaixo de 60%"), ("s-pulada", "sem execução")]))
             }
         }
-        h2 id="execucoes" style="margin:22px 0 10px" { "Execuções" }
-        div class="painel tab" {
-            table class="tabela" {
-                thead { tr { th { "Execução" } th { "Início" } th { "Duração" } th { "Status" } th class="num" { "Saída" } } }
-                tbody {
+        h2 id="execucoes" style="margin:22px 0 10px" { "Linha do tempo das execuções" }
+        div class="painel" {
+            @if execs.is_empty() { p class="mudo" { "Sem execuções." } }
+            @else {
+                ol class="tempo" {
                     @for x in &execs {
-                        tr {
-                            td data-r="Execução" { a href=(format!("/execucoes/{}", x.id)) { "#" (x.id) } }
-                            td data-r="Início" { (quando(x.inicio, agora)) " " span class="mudo" { "(" (tempo::curto(x.inicio)) ")" } }
-                            td data-r="Duração" { (fmt_dur(x.duracao)) }
-                            td data-r="Status" { (pilula_status(Some(&x.status))) }
-                            td class="num" data-r="Saída" { (x.codigo_saida.map(|c| c.to_string()).unwrap_or_else(|| "-".into())) }
+                        li class=(if x.status == "falha" { "ruim" } else if x.status == "rodando" { "espera" } else { "feito" }) {
+                            i {} time datetime=(x.inicio.to_rfc3339()) { (tempo::curto(x.inicio)) " · " (quando(x.inicio, agora)) }
+                            p { a href=(format!("/execucoes/{}", x.id)) { "Execução #" (x.id) } " " (pilula_status(Some(&x.status))) " " span class="mudo" { "duração " (fmt_dur(x.duracao)) ", saída " (x.codigo_saida.map(|c| c.to_string()).unwrap_or_else(|| "-".into())) } }
                         }
                     }
-                    @if execs.is_empty() { tr { td colspan="5" data-r="" class="mudo" { "Sem execuções." } } }
                 }
             }
         }
@@ -931,9 +929,14 @@ async fn execucao_pagina(State(st): S, p: Painel, Path(id): Path<i64>) -> Respon
     let n_erros = linhas.iter().filter(|l| linha_com_erro(l)).count();
     let corpo = html! {
         a class="voltar" href=(format!("/fluxos/{}", url_seg(&x.fluxo))) { "← " (x.fluxo_nome) }
+        div class="cab-op" {
+            div {
+                p class="migalha" { a href="/" { "Operação" } " · " a href=(format!("/fluxos/{}", url_seg(&x.fluxo))) { (x.fluxo_nome) } @if p.info.demo { span class="fic" { "Cenário simulado" } } }
+                h1 { "Execução #" (x.id) }
+            }
+            div class="pilulas" { (pilula_status(Some(&x.status))) }
+        }
         div class="painel" {
-            div class="cab" style="margin-bottom:0" { h1 { "Execução #" (x.id) } }
-            div class="pilulas" style="margin-top:10px" { (pilula_status(Some(&x.status))) }
             dl class="ficha" {
                 dt { "Fluxo" } dd { a href=(format!("/fluxos/{}", url_seg(&x.fluxo))) { (x.fluxo_nome) } }
                 dt { "Início" } dd { (quando(x.inicio, agora)) " " span class="mudo" { "(" (tempo::exato(x.inicio)) ")" } }
