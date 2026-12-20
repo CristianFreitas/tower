@@ -1,9 +1,8 @@
 //! CSS único, inline: direção "Fluxo vivo" v3. Claro e escuro por prefers-color-scheme; zero JavaScript.
-//! A fonte vem do Google Fonts com `display=swap`; a pilha do sistema cobre a espera e a falta de rede.
-
-pub const FONTES: &str = "https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600;700;800&display=swap";
+//! A fonte (Hanken Grotesk variável, OFL) é servida em `/estatico/` com `display=swap`; a pilha do sistema cobre a espera.
 
 pub const CSS: &str = r#"
+@font-face{font-family:"Hanken Grotesk";font-style:normal;font-weight:400 800;font-display:swap;src:url(/estatico/HankenGrotesk-latin.woff2) format("woff2")}
 :root{color-scheme:light dark;
 --bg:#fff;--bg2:#f3f3f0;--plano:#d8d8d4;--plano2:#e9e9e6;--ink:#0d0d0c;--ink2:#45453f;--ink3:#66665f;--hair:#c4c4be;
 --sinal:#ffe600;--no-sinal:#0d0d0c;--ok:#0b7a4b;--bad:#c4210f;--warn:#9a5200;--info:#1d4fd7;--bar:#0d0d0c;--no-bar:#fff;

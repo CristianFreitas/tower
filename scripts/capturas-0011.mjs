@@ -10,7 +10,6 @@ const telas = {};
 for (const esquema of ["light", "dark"]) {
   for (const [nome, largura, altura] of [["1440", 1440, 900], ["390", 390, 844]]) {
     const ctx = await navegador.newContext({ viewport: { width: largura, height: altura }, colorScheme: esquema });
-    await ctx.route(/fonts\.(googleapis|gstatic)\.com/, (r) => r.abort());
     const p = await ctx.newPage();
     await p.goto(base + "/login");
     if (!filtro || "login".includes(filtro)) await p.screenshot({ path: `${saida}login-${nome}-${esquema}.png`, fullPage: true });

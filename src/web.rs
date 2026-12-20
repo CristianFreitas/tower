@@ -81,6 +81,7 @@ pub fn router(estado: Arc<Estado>) -> Router {
         .route("/agentes", get(agentes::agentes_pagina))
         .route("/permissoes", get(agentes::permissoes_pagina))
         .route("/conectar", get(agentes::conectar_pagina))
+        .route("/estatico/{arquivo}", get(estatico))
         .route("/login", get(login_form).post(login_enviar.layer(DefaultBodyLimit::max(LIMITE_LOGIN))))
         .route("/sair", post(sair))
         .route("/org/trocar", post(trocar_org))
@@ -175,7 +176,23 @@ fn ip_cliente(h: &HeaderMap) -> String {
     ip.trim().chars().take(64).collect()
 }
 
-pub const CSP: &str = "default-src 'self'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; form-action 'self'";
+pub const CSP: &str = "default-src 'self'; style-src 'unsafe-inline'; font-src 'self'; img-src 'self' data:; form-action 'self'";
+
+static FONTE_WOFF2: &[u8] = include_bytes!("../static/HankenGrotesk-latin.woff2");
+static FONTE_LICENCA: &[u8] = include_bytes!("../static/OFL.txt");
+
+/// Arquivos estáticos embutidos (fonte e licença); públicos e imutáveis.
+async fn estatico(Path(arquivo): Path<String>) -> Response {
+    let (tipo, corpo): (&'static str, &'static [u8]) = match arquivo.as_str() {
+        "HankenGrotesk-latin.woff2" => ("font/woff2", FONTE_WOFF2),
+        "OFL.txt" => ("text/plain; charset=utf-8", FONTE_LICENCA),
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    let mut r = Response::new(axum::body::Body::from(corpo));
+    r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(tipo));
+    r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=31536000, immutable"));
+    r
+}
 
 async fn guarda(State(st): S, req: Request, next: Next) -> Response {
     let mut r = guarda_interna(st, req, next).await;
@@ -306,7 +323,7 @@ async fn guarda_interna(st: Arc<Estado>, mut req: Request, next: Next) -> Respon
         drop(cli);
         req.extensions_mut().insert(Api { token_id: acesso.id, org: acesso.org });
     } else {
-        if caminho != "/login" && caminho != "/sair" {
+        if caminho != "/login" && caminho != "/sair" && !caminho.starts_with("/estatico/") {
             let info = match cookie_sessao_id(cfg, h) {
                 None => None,
                 Some(id) => {
@@ -422,9 +439,7 @@ fn cabeca(titulo: &str) -> Markup {
         meta name="viewport" content="width=device-width, initial-scale=1";
         meta name="color-scheme" content="light dark";
         link rel="icon" href=(FAVICON);
-        link rel="preconnect" href="https://fonts.googleapis.com";
-        link rel="preconnect" href="https://fonts.gstatic.com" crossorigin;
-        link rel="stylesheet" href=(crate::estilo::FONTES);
+        link rel="preload" href="/estatico/HankenGrotesk-latin.woff2" as="font" type="font/woff2" crossorigin;
         title { (titulo) " - Tower" }
         style { (PreEscaped(CSS)) }
     }
