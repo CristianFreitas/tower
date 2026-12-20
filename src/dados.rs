@@ -106,6 +106,7 @@ pub fn limpa(s: &str) -> String {
 pub const MAX_ITENS: usize = 500;
 pub const MAX_TEXTO: usize = 128;
 pub const MAX_LOG: usize = 64 * 1024;
+/// Teto compartilhado com o agente local (`agente/src/parse.rs`) e o CONTRATO.md.
 pub const MAX_CUSTO_USD: f64 = 1_000_000.0;
 pub const MAX_TOKENS: i64 = 1_000_000_000_000;
 /// Relógio do agente pode adiantar um pouco; mais que isso é dado errado.
@@ -144,12 +145,6 @@ pub fn validar(p: &Ingest, agora: DateTime<Utc>) -> Result<(), String> {
         }
         if x.fim.is_some_and(|fim| fim < x.inicio) {
             return Err(format!("execução {}: fim anterior ao inicio", limpa(&x.chave)));
-        }
-        if x.custo_usd.is_some_and(|c| !c.is_finite() || !(0.0..=MAX_CUSTO_USD).contains(&c)) {
-            return Err(format!("execução {}: custo_usd deve ser um número entre 0 e {MAX_CUSTO_USD}", limpa(&x.chave)));
-        }
-        if x.tokens.is_some_and(|t| !(0..=MAX_TOKENS).contains(&t)) {
-            return Err(format!("execução {}: tokens deve ser um inteiro entre 0 e {MAX_TOKENS}", limpa(&x.chave)));
         }
     }
     for b in &p.batimentos {
@@ -252,8 +247,9 @@ pub async fn ingerir(cli: &mut Client, org: Org, p: &Ingest) -> Result<Resultado
         let fim: Vec<Option<DateTime<Utc>>> = execs.iter().map(|x| x.fim).collect();
         let codigo: Vec<Option<i32>> =
             execs.iter().map(|x| x.codigo_saida.map(|c| c.clamp(i32::MIN as i64, i32::MAX as i64) as i32)).collect();
-        let custo: Vec<Option<f64>> = execs.iter().map(|x| x.custo_usd).collect();
-        let tokens: Vec<Option<i64>> = execs.iter().map(|x| x.tokens).collect();
+        // Custo ou tokens fora da faixa: o campo vira NULL e o resto da execução (e do lote) entra.
+        let custo: Vec<Option<f64>> = execs.iter().map(|x| x.custo_usd.filter(|c| c.is_finite() && (0.0..=MAX_CUSTO_USD).contains(c))).collect();
+        let tokens: Vec<Option<i64>> = execs.iter().map(|x| x.tokens.filter(|t| (0..=MAX_TOKENS).contains(t))).collect();
         // O JOIN com fluxos descarta execuções de fluxo desconhecido sem derrubar o lote.
         gravadas = tx
             .execute(

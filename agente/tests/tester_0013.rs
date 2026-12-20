@@ -45,7 +45,6 @@ fn campos_so_vao_no_json_quando_existem_e_com_o_nome_que_o_painel_le() {
 }
 
 #[test]
-#[ignore = "defeito: o agente envia TOWER_CUSTO_USD acima de 1.000.000 (e TOWER_TOKENS acima de 1e12) mas o painel recusa o lote inteiro (dados::MAX_CUSTO_USD / MAX_TOKENS); o agente devia descartar o valor fora da faixa"]
 fn valor_acima_do_teto_do_painel_nao_e_enviado() {
     let (custo, tokens) = ler("TOWER_CUSTO_USD=2000000\nTOWER_TOKENS=2000000000000");
     assert!(custo.is_none_or(|c| c <= 1_000_000.0), "{custo:?}");

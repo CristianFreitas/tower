@@ -577,7 +577,6 @@ async fn ingest_recusa_nan_infinito_negativo_enorme_e_tokens_invalidos_sem_grava
 }
 
 #[tokio::test]
-#[ignore = "defeito: o agente local só filtra custo < 0 e não finito; TOWER_CUSTO_USD=2000000 vai no lote e o servidor recusa o lote inteiro (400), então as outras execuções do lote também não entram, a cada sincronização"]
 async fn lote_com_custo_acima_do_teto_nao_derruba_as_outras_execucoes() {
     let Some(u) = url() else { return };
     let (org, _) = nova(&u, &[]).await;

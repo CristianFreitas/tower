@@ -7,6 +7,9 @@ use std::time::SystemTime;
 pub const DIAS_JANELA: i64 = 30;
 const LINHAS_LOG: usize = 200;
 const MAX_LOG: usize = 64 * 1024;
+/// Tetos do painel (`dados::MAX_CUSTO_USD` e `dados::MAX_TOKENS`, docs/CONTRATO.md): acima disso o campo não é enviado.
+pub const MAX_CUSTO_USD: f64 = 1_000_000.0;
+pub const MAX_TOKENS: i64 = 1_000_000_000_000;
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Execucao {
@@ -146,8 +149,8 @@ pub fn classificar(
         codigo_saida: codigo,
         log_final: log_final(conteudo),
         arquivo: caminho.to_string(),
-        custo_usd: valor_do_log(conteudo, "TOWER_CUSTO_USD=").and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite() && *v >= 0.0),
-        tokens: valor_do_log(conteudo, "TOWER_TOKENS=").and_then(|v| v.parse::<i64>().ok()).filter(|v| *v >= 0),
+        custo_usd: valor_do_log(conteudo, "TOWER_CUSTO_USD=").and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite() && (0.0..=MAX_CUSTO_USD).contains(v)),
+        tokens: valor_do_log(conteudo, "TOWER_TOKENS=").and_then(|v| v.parse::<i64>().ok()).filter(|v| (0..=MAX_TOKENS).contains(v)),
     })
 }
 
