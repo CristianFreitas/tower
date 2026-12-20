@@ -39,7 +39,7 @@ async fn ingest_idempotente_e_rodando_vira_sucesso() {
     let r = ingest(&app, corpo.clone()).await;
     assert_eq!(r.status, 200, "{}", r.corpo);
     let v: Value = serde_json::from_str(&r.corpo).unwrap();
-    assert_eq!(v, json!({ "fluxos": 1, "execucoes": 1, "batimentos": 0, "ignoradas": 0 }));
+    assert_eq!(v, json!({ "fluxos": 1, "execucoes": 1, "batimentos": 0, "mudancas": 0, "ignoradas": 0 }));
     assert_eq!(ingest(&app, corpo).await.status, 200);
     let n: i64 = db.query_one("SELECT count(*) FROM execucoes WHERE chave=$1", &[&chave]).await.unwrap().get(0);
     assert_eq!(n, 1);

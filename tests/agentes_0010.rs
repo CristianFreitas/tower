@@ -141,9 +141,9 @@ async fn desligado_nao_cria_execucao() {
     let d = Deps { chave: chave.as_ref(), github: &gh };
     assert_eq!(ag::processar_org(&cli, Org(c.org), &d, Utc::now()).await.unwrap(), 0);
     assert!(ag::do_incidente(&cli, Org(c.org), c.inc).await.unwrap().is_none());
-    // só o Reliability pode ser ligado
-    assert!(!ag::definir_ligado(&cli, Org(c.org), "devops", true, c.uid).await.unwrap());
-    assert!(cli.execute("UPDATE agentes SET ligado = true WHERE org_id = $1 AND slug = 'devops'", &[&c.org]).await.is_err());
+    // só Reliability e DevOps podem ser ligados
+    assert!(!ag::definir_ligado(&cli, Org(c.org), "operations", true, c.uid).await.unwrap());
+    assert!(cli.execute("UPDATE agentes SET ligado = true WHERE org_id = $1 AND slug = 'operations'", &[&c.org]).await.is_err());
 }
 
 async fn exec_manual(cli: &tokio_postgres::Client, c: &Cenario, estado: &str) -> i64 {
@@ -216,7 +216,7 @@ async fn csp_com_nonce_so_quando_executando_e_pagina_do_incidente_mostra_o_agent
     let app = router(Estado::com_github(Ok(cfg(&u)), "http://127.0.0.1:1"));
     let (op, _) = sessao_com_papel(&u, c.org, "operador").await;
     let inc = comum::chamar(&app, "GET", &format!("/incidentes/{}", c.inc), None, Some(&op), None).await;
-    assert!(inc.corpo.contains("O agente trabalhando neste incidente") && inc.corpo.contains("<script nonce="));
+    assert!(inc.corpo.contains("O agente Reliability trabalhando neste incidente") && inc.corpo.contains("<script nonce="));
     assert!(inc.corpo.contains("7 de 120 sem confirmação") || inc.corpo.contains("7 de 120"));
     cli.execute("UPDATE agente_execucoes SET estado = 'concluida' WHERE id = $1", &[&id]).await.unwrap();
     let fim = comum::chamar(&app, "GET", &format!("/incidentes/{}", c.inc), None, Some(&op), None).await;

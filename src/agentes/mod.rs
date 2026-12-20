@@ -394,7 +394,7 @@ pub async fn resolver_achados_vencidos(cli: &Client, org: Org, agora: DateTime<U
         .execute(
             "UPDATE agente_achados a SET resolvido_em = $2
              WHERE a.org_id = $1 AND a.resolvido_em IS NULL AND a.chave LIKE 'mudancas:%'
-               AND NOT EXISTS (SELECT 1 FROM mudancas m WHERE m.org_id = a.org_id AND m.projeto = substr(a.chave, 10) AND m.em >= $2 - interval '24 hours')",
+               AND NOT EXISTS (SELECT 1 FROM mudancas m WHERE m.org_id = a.org_id AND m.projeto = substr(a.chave, 10) AND m.em >= $2::timestamptz - interval '24 hours')",
             &[&org.0, &agora],
         )
         .await
@@ -772,7 +772,7 @@ pub(crate) async fn passo_github(cli: &Client, org: Org, c: &Contexto, d: &Deps<
         .map_err(|x| banco(e(x)))?
         .and_then(|r| r.get::<_, Option<String>>(0))
         .filter(|r| !r.is_empty());
-    let Some(repo) = repo else { return pulo("o fluxo não tem repositório configurado") };
+    let Some(repo) = repo else { return pulo("sem credencial (o fluxo não tem repositório configurado)") };
     let agora = Utc::now();
     let creds = cofre::listar(cli, org).await.map_err(banco)?;
     let Some(cred) = creds
