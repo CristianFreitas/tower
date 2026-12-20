@@ -1,0 +1,286 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.12s
+     Running unittests src/lib.rs (target/debug/build/tower-panel/4d8f4f0688b40798/out/tower_panel-4d8f4f0688b40798)
+
+running 30 tests
+test agenda::testes::agenda_invalida_nao_atrasa ... ok
+test agenda::testes::descrever_cai_no_cron_cru_quando_nao_reconhece ... ok
+test agenda::testes::dentro_da_tolerancia_nao_atrasa ... ok
+test agenda::testes::descreve_os_padroes_usados ... ok
+test agenda::testes::pausado_nunca_atrasa ... ok
+test agenda::testes::execucao_ou_batimento_desde_a_ocorrencia_evita_atraso ... ok
+test auth::testes::cookie ... ok
+test auth::testes::adulterado ... ok
+test agenda::testes::criado_depois_da_ocorrencia_nao_atrasa ... ok
+test auth::testes::igualdade ... ok
+test cofre::testes::chave_exige_32_bytes ... ok
+test auth::testes::valido ... ok
+test agenda::testes::proxima_usa_fuso_de_sao_paulo ... ok
+test cofre::testes::final4_curto ... ok
+test conciliacao::testes::chaves_e_janela ... ok
+test agenda::testes::sem_atividade_apos_tolerancia_atrasa ... ok
+test svg::testes::duracao_formatada ... ok
+test svg::testes::tetos_redondos ... ok
+test svg::testes::dados_geram_formas_eixos_e_escapam_texto ... ok
+test tempo::testes::duracao_curta_formata ... ok
+test cofre::testes::cifra_e_decifra ... ok
+test tempo::testes::exato_usa_sao_paulo ... ok
+test tempo::testes::futuro ... ok
+test tempo::testes::passado ... ok
+test svg::testes::listas_vazias_nao_entram_em_panico ... ok
+test web::testes::destaca_erros_do_log ... ok
+test web::operacao::testes::incidente_de_lote_vira_parcial_e_so_ele ... ok
+test web::operacao::testes::classifica_cada_estado_da_fila ... ok
+test web::operacao::testes::batimento_em_dia_e_ok_e_atrasado_vence ... ok
+test conciliacao::testes::hashes ... ok
+
+test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/bin/dev.rs (target/debug/build/tower-panel/39da026eeb6bdf08/out/dev-39da026eeb6bdf08)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests api/painel.rs (target/debug/build/tower-panel/82ca0f6b626a3964/out/painel-82ca0f6b626a3964)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/bin/torre-admin.rs (target/debug/build/tower-panel/06fb8c41b87cdf36/out/torre_admin-06fb8c41b87cdf36)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/agentes_0010.rs (target/debug/build/tower-panel/5894329c865de5c2/out/agentes_0010-5894329c865de5c2)
+
+running 5 tests
+test desligado_nao_cria_execucao ... ok
+test cenario_120_113_7_gera_uma_execucao_de_7_passos_com_github ... ok
+test csp_com_nonce_so_quando_executando_e_pagina_do_incidente_mostra_o_agente ... ok
+test sem_credencial_o_passo_5_e_pulado_e_o_agente_nao_chama_a_rede ... ok
+test pausar_impede_avanco_leitor_nao_pausa_e_outra_org_nao_ve ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.32s
+
+     Running tests/agentes_0012.rs (target/debug/build/tower-panel/c38d29937233c8ba/out/agentes_0012-c38d29937233c8ba)
+
+running 6 tests
+test falha_abre_incidente_e_sucesso_seguinte_recupera_com_um_email_cada ... ok
+test reliability_extrai_a_primeira_linha_de_erro_sem_segredo_e_conta_a_recorrencia ... ok
+test teto_de_tempo_deixa_o_resto_para_o_proximo_ciclo ... ok
+test atrasado_distingue_job_que_nao_rodou_de_maquina_parada ... ok
+test achado_nao_duplica_se_resolve_e_a_org_b_nao_ve ... ok
+test devops_liga_a_mudanca_da_janela_como_hipotese_e_acha_causa_comum ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.35s
+
+     Running tests/agentes_0013.rs (target/debug/build/tower-panel/2cc5994cac6ad251/out/agentes_0013-2cc5994cac6ad251)
+
+running 8 tests
+test mascara_ip_e_email ... ok
+test ingest_guarda_custo_e_tokens_e_recusa_valor_invalido ... ok
+test finops_avisa_quando_a_verificacao_volta_a_rodar_a_cada_minuto ... ok
+test operations_cada_regra_gera_o_achado_certo_e_resolve_quando_some ... ok
+test finops_soma_projeta_le_custo_de_ia_e_compara_com_o_mes_anterior ... ok
+test paineis_agentes_e_permissoes_mostram_os_cinco_como_piloto ... ok
+test security_regras_sem_vazar_segredo_hash_nem_ip_e_a_org_b_nao_ve ... ok
+test os_tres_rodam_uma_vez_por_dia_e_rodar_agora_e_auditado_e_negado_ao_leitor ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.26s
+
+     Running tests/agentes_0013_rota.rs (target/debug/build/tower-panel/284a7d19019c6c80/out/agentes_0013_rota-284a7d19019c6c80)
+
+running 1 test
+test rota_de_verificacao_registra_o_ciclo_e_roda_os_periodicos ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.54s
+
+     Running tests/cofre_mcp.rs (target/debug/build/tower-panel/2445d3f40d70c1f8/out/cofre_mcp-2445d3f40d70c1f8)
+
+running 12 tests
+test caminhos_fora_da_lista_sao_recusados_antes_da_rede ... ok
+test cliente_so_faz_get_e_so_a_lista_chega_a_rede ... ok
+test segredo_cifrado_no_banco_e_decifra_igual ... ok
+test ferramentas_gravam_chamada_e_respeitam_repositorio_e_agente ... ok
+test mcp_json_rpc_invalido ... ok
+test sem_chave_nao_salva ... ok
+test whatsapp_web_tem_selo_de_conexao_nao_oficial ... ok
+test erro_401_marca_credencial_como_falhando ... ok
+test assistente_de_tres_passos_e_segredo_nunca_aparece ... ok
+test papeis_e_isolamento_entre_organizacoes ... ok
+test mcp_protocolo_e_ferramentas ... ok
+test mcp_limite_de_60_por_minuto_por_token ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.89s
+
+     Running tests/conciliacao.rs (target/debug/build/tower-panel/ddac5c11a6e533af/out/conciliacao-ddac5c11a6e533af)
+
+running 10 tests
+test resend_envia_texto_sem_dado_sensivel_e_falha_sem_derrubar ... ok
+test alertas_de_atraso_da_0005_viram_incidentes_sem_perder_nada_nem_reavisar ... ok
+test reenvio_do_lote_e_idempotente ... ok
+test validacao_de_entrada_e_escopo ... ok
+test lote_completo_dentro_da_janela_nao_vira_incidente ... ok
+test hash_alheio_e_ignorado ... ok
+test email_uma_vez_por_transicao_e_reenvia_so_se_falhou ... ok
+test encerramento_manual_exige_nota_e_papel ... ok
+test cenario_120_113_7_de_ponta_a_ponta ... ok
+test organizacao_b_nao_ve_nem_confirma_lote_de_a ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.25s
+
+     Running tests/integracao.rs (target/debug/build/tower-panel/3c2e1caff16da4d1/out/integracao-3c2e1caff16da4d1)
+
+running 25 tests
+test confirmar_id_inexistente_404 ... ok
+test ingest_status_invalido_400_e_fluxo_desconhecido_ignorado ... ok
+test log_final_e_truncado_em_64kib_mantendo_o_fim ... ok
+test ingest_remove_nul_e_aceita_codigo_grande ... ok
+test ingest_idempotente_e_rodando_vira_sucesso ... ok
+test chave_igual_em_outro_fluxo_nao_sobrescreve ... ok
+test ingest_rejeita_dado_invalido_com_motivo ... ok
+test home_sem_meta_refresh_e_com_link_atualizar ... ok
+test migracoes_aplicam_so_o_que_falta ... ok
+test fluxo_recem_criado_nao_aparece_atrasado ... ok
+test estado_comandos_e_confirmacao ... ok
+test lote_com_chaves_repetidas_nao_quebra ... ok
+test comando_vencido_nao_e_entregue_e_nao_trava_um_novo ... ok
+test rodando_nao_rebaixa_estado_final ... ok
+test ingest_grava_e_atualiza_descricao_e_ausente_preserva ... ok
+test pagina_gigante_nao_estoura ... ok
+test rodar_agora_tem_pagina_de_confirmacao_get_sem_efeito ... ok
+test post_do_painel_exige_mesma_origem ... ok
+test paginas_autenticadas_respondem_200_e_escapam_log ... ok
+test slug_com_espaco_e_acento_e_codificado_no_redirect ... ok
+test sessao_revogada_ou_vencida_nao_entra ... ok
+test upsert_de_fluxo_preserva_pausado_e_notas ... ok
+test login_certo_cria_sessao_de_7_dias_e_errado_demora ... ok
+test verificacao_agendada_alerta_uma_vez_resolve_e_aplica_retencao ... ok
+test login_com_mais_de_10_falhas_em_15_min_da_429 ... ok
+
+test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.57s
+
+     Running tests/multiempresa.rs (target/debug/build/tower-panel/7f8cdc1207ddac6f/out/multiempresa-7f8cdc1207ddac6f)
+
+running 16 tests
+test lote_sucesso_depois_rodando_fica_sucesso ... ok
+test csrf_aceita_x_forwarded_host ... ok
+test tela_de_tokens_mostra_o_valor_uma_vez ... ok
+test escopos_do_token_valem_por_rota ... ok
+test comando_confirmado_pelo_agente_vai_para_a_auditoria ... ok
+test token_revogado_vencido_ou_desconhecido_da_401 ... ok
+test org_b_nao_ve_nem_mexe_em_dados_da_org_a ... ok
+test papeis_leitor_operador_dono ... ok
+test convite_gera_senha_uma_vez_e_papeis_mudam ... ok
+test migracao_0003_preserva_contagens_e_e_reexecutavel ... ok
+test verificacao_agendada_percorre_cada_organizacao ... ok
+test ultimo_uso_atualiza_no_maximo_uma_vez_por_minuto ... ok
+test usuario_com_duas_organizacoes_troca_pelo_seletor ... ok
+test bootstrap_e_idempotente_em_duas_partidas ... ok
+test torre_admin_cria_org_e_imprime_a_senha ... ok
+test login_por_email_audita_ok_falho_e_sair ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.03s
+
+     Running tests/negativos.rs (target/debug/build/tower-panel/f9a7489a96782868/out/negativos-f9a7489a96782868)
+
+running 15 tests
+test ingest_sem_token_401 ... ok
+test cookie_adulterado_redireciona ... ok
+test cookie_nao_vale_na_api ... ok
+test login_abre_sem_cookie ... ok
+test login_com_corpo_acima_de_4kb_413 ... ok
+test erro_de_banco_mostra_so_id_de_correlacao ... ok
+test cabecalhos_de_seguranca_em_todas_as_respostas ... ok
+test sem_envs_responde_500_e_nunca_abre ... ok
+test sair_so_aceita_post_do_proprio_painel ... ok
+test paginas_sem_cookie_redirecionam_para_login ... ok
+test corpo_acima_de_4mb_413 ... ok
+test rota_do_cron_so_aceita_o_cron_secret ... ok
+test ingest_json_invalido_400 ... ok
+test corpo_de_3mb_passa_do_limite ... ok
+test ingest_token_errado_401 ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.23s
+
+     Running tests/tester_0005.rs (target/debug/build/tower-panel/4d80b9a1af1eea01/out/tester_0005-4d80b9a1af1eea01)
+
+running 9 tests
+test t8_corpo_login_e_erro_generico ... ok
+test t1_chave_repetida_entre_fluxos_nao_sobrescreve_nem_no_mesmo_lote ... ok
+test t3_validacoes_400 ... ok
+test t2_rodando_atrasado_nao_rebaixa_final_nem_pulada ... ok
+test t5_csrf_origin ... ok
+test t7_comando_vencido_e_confirmacao ... ok
+test t6_verificacao_agendada ... ok
+test t9_migracao_sobre_banco_de_producao ... ok
+test t4_login_429_e_sessao_antiga ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 16.52s
+
+     Running tests/tester_0006.rs (target/debug/build/tower-panel/49a15a6b36345a24/out/tester_0006-49a15a6b36345a24)
+
+running 6 tests
+test dono_de_b_nao_mexe_em_token_nem_membro_de_a ... ok
+test operador_e_leitor_nao_gerenciam_nada ... ok
+test org_b_nao_alcanca_nada_de_a_por_url_direta ... ok
+test token_e_senha_inicial_aparecem_uma_vez_e_nao_vao_para_log_nem_auditoria ... ok
+test producao_0001_0002_sobe_com_token_e_senha_atuais ... ok
+test dois_donos_se_rebaixando_ao_mesmo_tempo_nao_deixam_org_sem_dono ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 11.32s
+
+     Running tests/tester_0008.rs (target/debug/build/tower-panel/dfab2ba5c3928bd5/out/tester_0008-dfab2ba5c3928bd5)
+
+running 10 tests
+test migracao_0004_reexecutavel_sem_perder_nem_duplicar_alertas ... ok
+test email_nao_carrega_hash_nem_id ... ok
+test caracterizacao_reenvio_apos_recuperado_nao_reabre ... ok
+test confirmacao_no_instante_exato_do_fim_da_janela ... ok
+test notificador_falhando_nao_derruba_rota_e_reenvia ... ok
+test org_b_com_lote_de_mesmo_nome_nao_toca_a ... ok
+test escopo_leitura_nao_grava_lote_e_leitor_nao_encerra ... ok
+test tres_levas_parciais_ate_recuperar ... ok
+test verificacoes_concorrentes_abrem_um_incidente_e_um_email ... ok
+test caracterizacao_envio_lento_segura_a_resposta_da_confirmacao ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.03s
+
+     Running tests/tester_0009.rs (target/debug/build/tower-panel/393951f85284e50f/out/tester_0009-393951f85284e50f)
+
+running 11 tests
+test base_oficial_e_fixa ... ok
+test chave_mestra_invalida_e_recusada ... ok
+test nota_chave_de_32_bytes_zero_e_aceita ... ok
+test redirecionamento_nao_leva_o_token_para_outro_host ... ok
+test traversal_e_caminhos_fora_da_lista_nao_tocam_a_rede ... ok
+test linha_de_a_copiada_para_b_nao_decifra_e_nonces_nao_repetem ... ok
+test ferramenta_recusa_repo_e_refs_maliciosos_antes_da_rede ... ok
+test revogada_vencida_outro_agente_outra_org_outro_tipo_nao_usam ... ok
+test mcp_61_concorrentes_nao_passam_de_60 ... ok
+test token_nao_aparece_em_tabela_html_nem_erro ... ok
+test mcp_org_b_nao_ve_a_e_borda_de_autenticacao ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.67s
+
+     Running tests/tester_0010.rs (target/debug/build/tower-panel/244dc90e683f634a/out/tester_0010-244dc90e683f634a)
+
+running 7 tests
+test migracao_0007_reexecutavel_e_semeia_org_existente ... ok
+test credencial_liberada_so_para_outro_agente_pula_o_passo_5 ... ok
+test texto_da_falha_tem_ponto_antes_de_nada_foi_alterado ... ok
+test leitor_nao_liga_nem_desliga_e_org_b_nao_abre_painel_nem_fragmento ... ok
+test org_sem_reliability_ligado_nao_cria_execucao_nem_pela_rota ... ok
+test duas_verificacoes_concorrentes_geram_uma_execucao_sem_erro ... ok
+test github_lento_nao_segura_a_rota_alem_do_teto_e_o_passo_falha ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.92s
+
+   Doc-tests tower_panel
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

@@ -133,4 +133,23 @@ INSERT INTO mudancas (org_id, projeto, sha, em, mensagem) VALUES
   ((SELECT org FROM _d), 'demo-infra', 'b2c3d4e', now() - interval '30 hours', 'ajusta a retencao dos temporarios'),
   ((SELECT org FROM _d), 'demo-portal', 'c3d4e5f', now() - interval '2 hours', 'atualiza o cliente http do deploy-check'),
   ((SELECT org FROM _d), 'demo-logistica', 'd4e5f60', now() - interval '5 hours', 'corrige o filtro de pedidos');
+-- 0013: Operations, Security e FinOps ligados, com dado para cada regra (rodam de verdade na rota /api/tarefas/verificar).
+UPDATE agentes SET ligado = true WHERE org_id = (SELECT org FROM _d) AND slug IN ('operations','security','finops');
+INSERT INTO tokens (org_id, nome, hash, escopos, criado_em, ultimo_uso, expira_em) VALUES
+  ((SELECT org FROM _d), 'coletor-antigo', 'demo-seed-hash-1', '{ingest}', now() - interval '90 days', now() - interval '45 days', NULL),
+  ((SELECT org FROM _d), 'painel-comandos', 'demo-seed-hash-2', '{comandos}', now() - interval '60 days', NULL, now() + interval '200 days'),
+  ((SELECT org FROM _d), 'coletor-atual', 'demo-seed-hash-3', '{ingest}', now() - interval '10 days', now() - interval '1 hour', now() + interval '80 days');
+INSERT INTO credenciais (org_id, nome, tipo, escopos, agentes, segredo, nonce, final4, ultimo_uso)
+  VALUES ((SELECT org FROM _d), 'whatsapp-loja', 'whatsapp_web', ARRAY['envio'], ARRAY['reliability','devops','finops'], '\x00'::bytea, '\x00'::bytea, 'k1l2', now() - interval '2 hours');
+INSERT INTO login_tentativas (ip, em, usuario_id)
+  SELECT '203.0.113.45', now() - g * interval '3 minutes', (SELECT usuario_id FROM membros WHERE org_id = (SELECT org FROM _d) ORDER BY usuario_id LIMIT 1) FROM generate_series(1, 8) g;
+INSERT INTO chamadas_ferramenta (org_id, agente, ferramenta, ok, em)
+  SELECT (SELECT org FROM _d), 'reliability', 'github.listar_deploys', false, now() - g * interval '20 minutes' FROM generate_series(1, 4) g;
+INSERT INTO incidentes (org_id, fluxo, tipo, estado, aberto_em, recuperado_em, notificado_em, recuperacao_notificada_em) VALUES
+  ((SELECT org FROM _d), 'whatsapp-avisos', 'atrasado', 'recuperado', now() - interval '1 day', now() - interval '1 day' + interval '40 minutes', now(), now()),
+  ((SELECT org FROM _d), 'whatsapp-avisos', 'atrasado', 'recuperado', now() - interval '3 days', now() - interval '3 days' + interval '50 minutes', now(), now());
+-- nfe-import ficou mais lento (2 min nos 30 dias anteriores, 5 min na última semana) e o whatsapp-avisos informa custo de IA
+INSERT INTO execucoes (org_id, chave, fluxo, inicio, fim, status, codigo_saida)
+  SELECT (SELECT org FROM _d), 'nfe-import-v' || g, 'nfe-import', now() - (12 + g) * interval '1 day', now() - (12 + g) * interval '1 day' + interval '2 minutes', 'sucesso', 0 FROM generate_series(1, 4) g;
+UPDATE execucoes SET custo_usd = 0.35, tokens = 12000 WHERE org_id = (SELECT org FROM _d) AND fluxo = 'whatsapp-avisos' AND chave LIKE '%-h%';
 COMMIT;

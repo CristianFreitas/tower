@@ -1,0 +1,5 @@
+Tower em http://127.0.0.1:8787
+incidente Aberto: id=1 fluxo=sync-orders lote=Some("L100") tipo=resultado_parcial org=2
+incidente Aberto: id=2 fluxo=backup-noturno lote=None tipo=falhou org=2
+incidente Aberto: id=8 fluxo=conciliacao-bancaria lote=None tipo=atrasado org=2
+incidente Aberto: id=10 fluxo=deploy-check lote=None tipo=falhou org=2

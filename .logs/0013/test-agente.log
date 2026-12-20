@@ -1,0 +1,85 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.11s
+     Running unittests src/lib.rs (target/debug/build/tower-agent/11c8160b0ad18423/out/tower_agent-11c8160b0ad18423)
+
+running 3 tests
+test lotes::testes::hash_igual_ao_sha256sum ... ok
+test lotes::testes::ids_sem_vazios_nem_repetidos ... ok
+test lotes::testes::opcoes ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/debug/build/tower-agent/82de78251eec76e0/out/tower_agent-82de78251eec76e0)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/lotes.rs (target/debug/build/tower-agent/43e954a8d5f2bf49/out/lotes-43e954a8d5f2bf49)
+
+running 3 tests
+test confirmar_usa_a_rota_de_confirmacoes_e_nao_manda_janela ... ok
+test erros_do_painel_e_de_uso_saem_com_codigo_1 ... ok
+test lote_envia_so_hash_em_blocos_de_5000 ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+
+     Running tests/mudancas.rs (target/debug/build/tower-agent/53fefa92316050dc/out/mudancas-53fefa92316050dc)
+
+running 2 tests
+test le_commits_sem_autor_nem_email_com_corte_e_redacao ... ok
+test diretorio_vem_do_cd_do_comando_ou_sobe_do_log_glob ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running tests/parse.rs (target/debug/build/tower-agent/995f8f9da02a0822/out/parse-995f8f9da02a0822)
+
+running 8 tests
+test le_custo_e_tokens_do_log_pela_ultima_ocorrencia ... ok
+test pausado_no_tower_vira_pulada ... ok
+test batimento_usa_mtime_mais_recente ... ok
+test classifica_cada_caso ... ok
+test estourado_respeita_limite_do_fluxo ... ok
+test glob_nao_mistura_jobs ... ok
+test ignora_logs_com_mais_de_30_dias ... ok
+test log_final_limita_linhas_e_bytes ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/seguranca.rs (target/debug/build/tower-agent/755fc77c9aed71d2/out/seguranca-755fc77c9aed71d2)
+
+running 4 tests
+test nao_mexe_em_texto_comum_e_e_idempotente ... ok
+test url_http_fora_do_localhost_e_recusada ... ok
+test redige_segredos_obvios ... ok
+test url_https_e_localhost_passam ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/servidor.rs (target/debug/build/tower-agent/28ba88b0ca7d02e8/out/servidor-28ba88b0ca7d02e8)
+
+running 9 tests
+test verificar_nao_usa_rede ... ok
+test pode_rodar_3_pausado_0_livre_e_0_com_servidor_fora ... ok
+test sincronizar_com_servidor_fora_sai_1_sem_gravar_estado ... ok
+test url_http_fora_do_localhost_e_recusada_sem_abrir_conexao ... ok
+test segredos_do_log_nao_saem_na_carga ... ok
+test estado_nao_reenvia_o_que_nao_mudou ... ok
+test sincroniza_envia_bearer_executa_e_confirma ... ok
+test pausado_nao_executa_e_confirma_falso ... ok
+test confirmacao_que_falha_nao_repete_o_comando ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.73s
+
+     Running tests/tester_0008.rs (target/debug/build/tower-agent/c22b7b0e5fc57d0a/out/tester_0008-c22b7b0e5fc57d0a)
+
+running 1 test
+test hash_do_agente_bate_com_sha256sum_e_id_cru_nao_sai ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+   Doc-tests tower_agent
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
