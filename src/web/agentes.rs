@@ -101,7 +101,7 @@ pub(super) async fn permissoes_pagina(State(st): S, p: Painel) -> Response {
         h2 style="margin-top:0" { "Por agente" }
         div class="perm-grade" {
             @for a in AGENTES {
-                @let minhas: Vec<&cofre::Linha> = creds.iter().flatten().filter(|c| c.ativa(agora) && c.agentes.iter().any(|x| x.eq_ignore_ascii_case(a.slug))).collect();
+                @let minhas: Vec<&cofre::Linha> = creds.iter().flatten().filter(|c| c.revogado_em.is_none() && c.agentes.iter().any(|x| x.eq_ignore_ascii_case(a.slug))).collect();
                 section class="painel" {
                     h2 { (a.nome) " " (selo_oferta(a)) }
                     @if a.oferta == "piloto" {
@@ -111,9 +111,9 @@ pub(super) async fn permissoes_pagina(State(st): S, p: Painel) -> Response {
                         }
                         h3 { "Credenciais liberadas" }
                         @if creds.is_none() { p class="mudo" { "Visível para operador e dono." } }
-                        @else if minhas.is_empty() { p class="mudo" { "Nenhuma conexão liberada para este agente. " a href="/conexoes" { "Abrir conexões" } } }
+                        @else if minhas.is_empty() { div class="vazio-estado" { (selo_estado("aguardando", "aguardando", "Aguardando liberação")) p { "Nenhuma conexão liberada para este agente: ele só lê o que o painel já mostra. " a href="/conexoes" { "Abrir conexões" } } } }
                         @else {
-                            ul class="perm" { @for c in &minhas { li class="sim" { span { "Liberada" } div { a href=(format!("/conexoes/{}", c.id)) { (c.nome) } small { (c.escopos.join(", ")) " · " (c.estado(agora)) } } } } }
+                            ul class="perm" { @for c in &minhas { li class=(if c.ativa(agora) { "sim" } else { "nao" }) { span { (if c.ativa(agora) { "Liberada" } else { "Bloqueada" }) } div { a href=(format!("/conexoes/{}", c.id)) { (c.nome) } small { (c.escopos.join(", ")) } (super::conexoes::selo_cred(c, agora)) } } } }
                         }
                     } @else {
                         ul class="perm" {
