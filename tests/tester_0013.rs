@@ -363,7 +363,6 @@ async fn organizacao_grande_conclui_em_ate_tres_chamadas_sem_duplicar_execucao_n
 }
 
 #[tokio::test]
-#[ignore = "defeito: 60 fluxos de todo minuto no mesmo projeto (1770 pares) levam a chamada a 20,7 s, acima do teto, e deixam Operations em executando; um achado de colisão por par de fluxos, sem limite (40 fluxos horários já passam de 200)"]
 async fn organizacao_grande_cabe_no_teto_de_20_s_e_nao_explode_em_achados() {
     let Some(u) = url() else { return };
     let (org, cli) = montar_org_grande(&u, 60, "* * * * *", 3000).await;
@@ -414,7 +413,6 @@ async fn operations_aguenta_fluxo_sem_execucao_agenda_invalida_duracao_nula_e_ze
 }
 
 #[tokio::test]
-#[ignore = "defeito: fluxo cujo p90 normal é 0 s (3+ execuções de 0 s) vira 'parece parado' (alta) assim que passa de 1 min rodando, pois qualquer tempo é maior que 3 x 0"]
 async fn operations_p90_zero_nao_acusa_fila_parada() {
     let Some(u) = url() else { return };
     let (org, _) = nova(&u, &["operations"]).await;

@@ -19,6 +19,12 @@ use std::collections::HashMap;
 use std::time::Instant;
 use tokio_postgres::Client;
 
+/// "1 vez", "2 vezes": a única forma de contar nos textos dos agentes.
+pub fn plural(n: impl TryInto<i64>, sing: &str, plur: &str) -> String {
+    let n: i64 = n.try_into().unwrap_or(i64::MAX);
+    format!("{n} {}", if n == 1 { sing } else { plur })
+}
+
 fn e<E: std::error::Error>(err: E) -> String {
     crate::db::cadeia(&err)
 }

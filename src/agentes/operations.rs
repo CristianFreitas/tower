@@ -19,6 +19,12 @@ const SUBIDA: f64 = 1.5;
 const SUBIDA_MIN_S: f64 = 60.0;
 /// Execução rodando há mais que isto vezes o p90 normal está parada na fila.
 const PARADA_X: f64 = 3.0;
+/// p90 normal abaixo disto (fluxo de 0 s) não serve de régua para "parado".
+const PARADA_P90_MIN_S: f64 = 30.0;
+/// Fluxo que dispara mais que isto por dia coincide com qualquer outro por acaso (ruído).
+const COLISAO_MAX_DISPAROS_DIA: usize = 4;
+/// Máximo de achados de colisão por organização (os de mais coincidências).
+const COLISAO_MAX_ACHADOS: usize = 10;
 /// Janela em que se procuram disparos coincidentes.
 const JANELA_AGENDA_H: i64 = 24;
 
@@ -128,7 +134,7 @@ async fn rodando(cli: &Client, org: Org, c: &Contexto, parada: bool) -> Result<S
         if corrido < 60.0 {
             continue;
         }
-        if parada && corrido > normal * PARADA_X {
+        if parada && normal >= PARADA_P90_MIN_S && corrido > normal * PARADA_X {
             n += 1;
             s.achados.push(NovoAchado {
                 gravidade: "alta",
@@ -162,7 +168,7 @@ fn disparos(agenda: &str, agora: DateTime<Utc>) -> Vec<DateTime<Utc>> {
     let mut v = Vec::new();
     let mut t = agora;
     while let Some(p) = crate::agenda::proxima(agenda, t) {
-        if p > fim || v.len() >= 1500 {
+        if p > fim || v.len() >= 100 {
             break;
         }
         v.push(p);
@@ -183,23 +189,28 @@ async fn colisoes(cli: &Client, org: Org, c: &Contexto) -> Result<Saida, Falha> 
     let lista: Vec<(String, String, Vec<DateTime<Utc>>)> = fluxos.iter().map(|r| (r.get::<_, String>(0), r.get::<_, String>(1), disparos(&r.get::<_, String>(2), c.agora))).collect();
     let mut s = Saida::ok(String::new());
     let (mut col, mut inv) = (0, 0);
+    // (coincidências, achado): só pares em que ao menos um fluxo dispara até 4x/dia; ficam os 10 com mais coincidências.
+    let mut cand: Vec<(usize, NovoAchado)> = Vec::new();
     for (i, a) in lista.iter().enumerate() {
         let sa: HashSet<i64> = a.2.iter().map(|d| d.timestamp() / 60).collect();
         for b in &lista[i + 1..] {
-            if a.1 != b.1 {
+            if a.1 != b.1 || (a.2.len() > COLISAO_MAX_DISPAROS_DIA && b.2.len() > COLISAO_MAX_DISPAROS_DIA) {
                 continue;
             }
             let comuns: Vec<i64> = b.2.iter().map(|d| d.timestamp() / 60).filter(|m| sa.contains(m)).collect();
             if let Some(primeiro) = comuns.first() {
                 col += 1;
                 let quando = DateTime::from_timestamp(primeiro * 60, 0).unwrap_or(c.agora);
-                s.achados.push(NovoAchado {
-                    gravidade: "media",
-                    titulo: format!("{} e {} disparam juntos no projeto {}", a.0, b.0, a.1),
-                    detalhe: format!("Os dois coincidem no mesmo minuto {} vez(es) nas próximas {JANELA_AGENDA_H} h, a primeira às {}. Rodando juntos disputam a mesma máquina e os mesmos recursos.", comuns.len(), hora(quando)),
-                    fluxo: Some(a.0.clone()),
-                    chave: format!("colisao:{}:{}", a.0, b.0),
-                });
+                cand.push((
+                    comuns.len(),
+                    NovoAchado {
+                        gravidade: "media",
+                        titulo: format!("{} e {} disparam juntos no projeto {}", a.0, b.0, a.1),
+                        detalhe: format!("Os dois coincidem no mesmo minuto {} nas próximas {JANELA_AGENDA_H} h, a primeira às {}. Rodando juntos disputam a mesma máquina e os mesmos recursos.", plural(comuns.len(), "vez", "vezes"), hora(quando)),
+                        fluxo: Some(a.0.clone()),
+                        chave: format!("colisao:{}:{}", a.0, b.0),
+                    },
+                ));
             }
         }
         // Duração que invade o próximo disparo do mesmo fluxo.
@@ -219,6 +230,8 @@ async fn colisoes(cli: &Client, org: Org, c: &Contexto) -> Result<Saida, Falha> 
             }
         }
     }
+    cand.sort_by(|x, y| y.0.cmp(&x.0).then_with(|| x.1.chave.cmp(&y.1.chave)));
+    s.achados.extend(cand.into_iter().take(COLISAO_MAX_ACHADOS).map(|x| x.1));
     s.resultado = format!("{} fluxos com agenda; {col} colisões no mesmo projeto, {inv} com duração que invade o próximo disparo", lista.len());
     Ok(s)
 }
