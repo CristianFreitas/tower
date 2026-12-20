@@ -127,7 +127,6 @@ fn mascara_de_email_curto_esconde_algo() {
 // ------------------------------------------------------------ Security: dados
 
 #[tokio::test]
-#[ignore = "defeito: dois IPs do mesmo /24 viram a mesma chave login:a.b.c.xxx; o de menos falhas sobrescreve o de mais (título com a contagem menor e gravidade rebaixada de alta para media)"]
 async fn ips_do_mesmo_24_nao_se_sobrescrevem() {
     let Some(u) = url() else { return };
     let (org, uid) = nova(&u, &["security"]).await;

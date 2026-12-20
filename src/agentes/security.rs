@@ -195,14 +195,21 @@ async fn acessos(cli: &Client, org: Org, c: &Contexto) -> Result<Saida, Falha> {
     let ips = cli
         .query(
             "SELECT ip, count(*) FROM login_tentativas WHERE em >= $2 AND em <= $3 AND usuario_id IN (SELECT usuario_id FROM membros WHERE org_id = $1)
-             GROUP BY ip HAVING count(*) > $4 ORDER BY 2 DESC, 1",
-            &[&org.0, &(c.agora - Duration::hours(24)), &c.agora, &LOGIN_MAX_24H],
+             GROUP BY ip ORDER BY 2 DESC, 1",
+            &[&org.0, &(c.agora - Duration::hours(24)), &c.agora],
         )
         .await
         .map_err(|x| banco(e(x)))?;
+    // Agrupa pelo IP mascarado ANTES de gerar o achado: IPs do mesmo /24 somam as falhas.
+    let mut por_ip: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
     for r in &ips {
         let (ip, n): (String, i64) = (r.get(0), r.get(1));
-        let m = mascarar_ip(&ip);
+        *por_ip.entry(mascarar_ip(&ip)).or_default() += n;
+    }
+    let mut por_ip: Vec<(String, i64)> = por_ip.into_iter().filter(|(_, n)| *n > LOGIN_MAX_24H).collect();
+    por_ip.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    for (m, n) in &por_ip {
+        let n = *n;
         s.achados.push(NovoAchado {
             gravidade: if n >= 10 { "alta" } else { "media" },
             titulo: format!("{n} logins falhos vindos de {m} em 24 h"),
@@ -245,7 +252,7 @@ async fn acessos(cli: &Client, org: Org, c: &Contexto) -> Result<Saida, Falha> {
             chave: format!("inativo:{uid}"),
         });
     }
-    s.resultado = format!("{} IP(s) com mais de {LOGIN_MAX_24H} falhas em 24 h; {donos} dono(s) em {membros} membro(s); {} membro(s) sem login há {MEMBRO_SEM_LOGIN_D} dias", ips.len(), rs.len());
+    s.resultado = format!("{} IP(s) com mais de {LOGIN_MAX_24H} falhas em 24 h; {donos} dono(s) em {membros} membro(s); {} membro(s) sem login há {MEMBRO_SEM_LOGIN_D} dias", por_ip.len(), rs.len());
     Ok(s)
 }
 
