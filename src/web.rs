@@ -806,8 +806,8 @@ async fn fluxo_pagina(State(st): S, p: Painel, Path(slug): Path<String>, Query(q
                 ol class="tempo" {
                     @for x in &execs {
                         li class=(if x.status == "falha" { "ruim" } else if x.status == "rodando" { "espera" } else { "feito" }) {
-                            i {} time datetime=(x.inicio.to_rfc3339()) { (tempo::curto(x.inicio)) " · " (quando(x.inicio, agora)) }
-                            p { a href=(format!("/execucoes/{}", x.id)) { "Execução #" (x.id) } " " (pilula_status(Some(&x.status))) " " span class="mudo" { "duração " (fmt_dur(x.duracao)) ", saída " (x.codigo_saida.map(|c| c.to_string()).unwrap_or_else(|| "-".into())) } }
+                            i {} time datetime=(x.inicio.to_rfc3339()) { (tempo::curto(x.inicio)) " · " (tempo::relativo(x.inicio, agora)) }
+                            p { a href=(format!("/execucoes/{}", x.id)) { "Execução #" (x.id) } " " (pilula_status(Some(&x.status))) " " span class="mudo" style="display:block" { "duração " (fmt_dur(x.duracao)) ", saída " (x.codigo_saida.map(|c| c.to_string()).unwrap_or_else(|| "-".into())) } }
                         }
                     }
                 }

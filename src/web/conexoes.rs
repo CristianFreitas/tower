@@ -45,12 +45,14 @@ pub(super) fn selo_cred(l: &cofre::Linha, agora: DateTime<Utc>) -> Markup {
         _ => ("parcial", "parcial"),
     };
     html! {
-        (selo_estado(classe, forma, &est))
-        @if l.ativa(agora) {
-            @match l.ultimo_uso {
-                None => { " " (selo_estado("aguardando", "aguardando", "Aguardando primeiro uso")) }
-                Some(u) if (agora - u).num_days() >= 7 => { " " (selo_estado("velho", "velho", &format!("Dado velho: sem uso há {} d", (agora - u).num_days()))) }
-                _ => {}
+        span class="selos" {
+            (selo_estado(classe, forma, &est))
+            @if l.ativa(agora) {
+                @match l.ultimo_uso {
+                    None => { (selo_estado("aguardando", "aguardando", "Aguardando primeiro uso")) }
+                    Some(u) if (agora - u).num_days() >= 7 => { (selo_estado("velho", "velho", &format!("Dado velho: sem uso há {} d", (agora - u).num_days()))) }
+                    _ => {}
+                }
             }
         }
     }

@@ -59,4 +59,13 @@ INSERT INTO incidentes (org_id, fluxo, lote, tipo, estado, esperado, confirmado,
 INSERT INTO incidentes (org_id, fluxo, tipo, estado, aberto_em) VALUES ((SELECT org FROM _d), 'backup-noturno', 'falhou', 'aberto', now() - interval '6 hours');
 INSERT INTO incidentes (org_id, fluxo, tipo, estado, aberto_em, recuperado_em)
   VALUES ((SELECT org FROM _d), 'cobranca-lote', 'atrasado', 'recuperado', now() - interval '2 days', now() - interval '2 days' + interval '35 minutes');
+-- Credenciais de demonstração (segredo fictício, nunca decifrado): ok, falhando, vencida, sem uso e dado velho.
+INSERT INTO credenciais (org_id, nome, tipo, escopos, agentes, segredo, nonce, final4, ultimo_uso, expira_em, ultimo_erro, ultimo_erro_em)
+SELECT (SELECT org FROM _d), v.nome, v.tipo, v.escopos, ARRAY['reliability'], '\x00'::bytea, '\x00'::bytea, v.f4, v.uso, v.exp, v.erro, v.erro_em FROM (VALUES
+  ('github-leitura','github',ARRAY['repo:demo/portal','leitura'],'a1b2', now() - interval '3 minutes', NULL::timestamptz, NULL::text, NULL::timestamptz),
+  ('github-deploys','github',ARRAY['repo:demo/infra','leitura'],'c3d4', now() - interval '1 hour', NULL, 'HTTP 401 do GitHub', now() - interval '1 hour'),
+  ('webhook-antigo','http',ARRAY['post'],'e5f6', now() - interval '20 days', now() - interval '2 days', NULL, NULL),
+  ('banco-relatorios','postgres',ARRAY['select'],'g7h8', NULL, NULL, NULL, NULL),
+  ('api-fiscal','http',ARRAY['get'],'i9j0', now() - interval '12 days', now() + interval '6 days', NULL, NULL)
+) AS v(nome,tipo,escopos,f4,uso,exp,erro,erro_em);
 COMMIT;

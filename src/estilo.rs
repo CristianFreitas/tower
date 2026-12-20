@@ -238,6 +238,8 @@ form p{margin:0 0 12px}
 .pag{display:flex;gap:14px;align-items:center;margin:12px 4px 2px}
 
 /* linha do tempo vertical */
+.selos{display:inline-flex;flex-wrap:wrap;gap:6px;max-width:100%;vertical-align:top}
+.selos .pilula{max-width:100%;white-space:normal}
 .tempo{position:relative;margin:4px 0 0}
 .tempo li{position:relative;padding:0 0 20px 40px;min-width:0}
 .tempo li:not(:last-child)::before{content:"";position:absolute;left:7px;top:20px;bottom:-2px;width:4px;background:var(--ink)}

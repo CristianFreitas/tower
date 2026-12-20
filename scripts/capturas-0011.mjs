@@ -30,7 +30,7 @@ for (const esquema of ["light", "dark"]) {
     await p.goto(base + "/incidentes");
     const inc = await h("td a[href^='/incidentes/']");
     await p.goto(base + "/fluxos/deploy-check");
-    const exec = await h(".faixa a.f-falha");
+    const exec = await h("a[href^='/execucoes/']");
     const paginas = { operacao: "/", incidentes: "/incidentes", incidente: inc, fluxo: "/fluxos/sync-orders", execucao: exec, agentes: "/agentes", conexoes: "/conexoes", permissoes: "/permissoes", conectar: "/conectar", tokens: "/config/tokens", membros: "/config/membros", auditoria: "/auditoria", analises: "/analises", comandos: "/comandos" };
     for (const [pg, caminho] of Object.entries(paginas)) {
       if (!caminho || (filtro && !pg.includes(filtro))) continue;
