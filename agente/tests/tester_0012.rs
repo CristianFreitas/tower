@@ -76,7 +76,7 @@ fn mensagem_de_commit_sai_sem_token_bearer_senha() {
 }
 
 #[test]
-#[ignore = "defeito: URL com credencial embutida na mensagem de commit sai sem redação (redigir não cobre user:senha@host)"]
+
 fn mensagem_de_commit_sai_sem_url_com_credencial() {
     let d = repo("t12c");
     commit(&d, "troca remote para https://oauth2:ghp_abcdefghijklmnopqrstuvwxyz0123456789@github.com/o/r.git", None);

@@ -209,7 +209,7 @@ fn redigir_cobre_token_senha_bearer_e_formatos_comuns() {
 }
 
 #[test]
-#[ignore = "defeito: URL com credencial embutida (user:senha@host) não é redigida"]
+
 fn redigir_cobre_url_com_credencial() {
     use tower_panel::redigir::redigir;
     for c in [
@@ -223,7 +223,7 @@ fn redigir_cobre_url_com_credencial() {
 }
 
 #[test]
-#[ignore = "defeito: senha em prosa ('password is X', 'senha X', '-p X') e Basic auth não são redigidos"]
+
 fn redigir_cobre_senha_em_prosa_e_basic() {
     use tower_panel::redigir::redigir;
     for c in ["Error: login failed, password is hunter2hunter2", "Error: mysql -u root -phunter2hunter2 refused", "Error: Authorization: Basic aHVudGVyMmh1bnRlcjI="] {
@@ -361,7 +361,6 @@ async fn ingest_de_mudancas_aceita_120_multibyte_normaliza_sha_duplicata_e_ignor
 }
 
 #[tokio::test]
-#[ignore = "defeito: o servidor não redige segredo na mensagem de commit (só o agente local redige); cliente antigo ou token vazado grava segredo e a tela do DevOps mostra"]
 async fn servidor_redige_segredo_na_mensagem_de_commit_que_chega() {
     let Some(u) = url() else { return };
     let (org, _) = nova(&u, true, false).await;
@@ -498,7 +497,6 @@ async fn execucao_nao_fica_executando_para_sempre_nos_casos_de_borda_do_motor() 
 }
 
 #[tokio::test]
-#[ignore = "nota: desligar o agente deixa as execuções em andamento em 'executando' para sempre (nada as pausa nem conclui)"]
 async fn desligar_o_agente_no_meio_nao_deixa_execucao_presa() {
     let Some(u) = url() else { return };
     let (org, uid) = nova(&u, false, true).await;

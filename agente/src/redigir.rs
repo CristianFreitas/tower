@@ -128,7 +128,45 @@ fn passo_tokens(s: &str) -> String {
     trocar(s, t)
 }
 
+/// Credencial embutida em URL: `esquema://usuario:senha@host` vira `esquema://usuario:[REDIGIDO]@host`.
+fn passo_url(s: &str) -> String {
+    let mut t = Vec::new();
+    for (i, _) in s.match_indices("://") {
+        let ini = i + 3;
+        let fim = ate(s, ini, |c| !c.is_whitespace() && !matches!(c, '/' | '"' | '\'' | '<' | '>' | '@'));
+        if let Some(dp) = s[ini..fim].find(':').filter(|_| s[fim..].starts_with('@')) {
+            t.push((ini + dp + 1, fim));
+        }
+    }
+    trocar(s, t)
+}
+
+/// Senha em prosa (`password is X`, `senha é X`, `senha X`) e `mysql -pX`.
+fn passo_prosa(s: &str) -> String {
+    let m = s.to_ascii_lowercase();
+    let mut t = Vec::new();
+    for gatilho in ["password is ", "password was ", "senha é ", "senha e ", "senha "] {
+        for i in ocorrencias(&m, gatilho) {
+            let ini = i + gatilho.len();
+            let fim = ate(s, ini, |c| !fim_do_valor(c));
+            if fim > ini && !s[ini..].starts_with(MARCA) && !s[ini..].starts_with('[') {
+                t.push((ini, fim));
+            }
+        }
+    }
+    if m.contains("mysql") {
+        for i in ocorrencias(&m, " -p") {
+            let ini = i + 3;
+            let fim = ate(s, ini, |c| !fim_do_valor(c));
+            if fim > ini && !s[ini..].starts_with(MARCA) {
+                t.push((ini, fim));
+            }
+        }
+    }
+    trocar(s, t)
+}
+
 /// Devolve o texto sem tokens, senhas e chaves óbvias.
 pub fn redigir(s: &str) -> String {
-    passo_tokens(&passo_chaves(&passo_bearer(s)))
+    passo_tokens(&passo_prosa(&passo_chaves(&passo_bearer(&passo_url(s)))))
 }

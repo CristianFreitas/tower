@@ -53,6 +53,12 @@ pub async fn definir_ligado(cli: &Client, org: Org, slug: &str, ligar: bool, usu
     }
     cli.execute("SELECT agentes_semear($1)", &[&org.0]).await.map_err(e)?;
     cli.execute("UPDATE agentes SET ligado = $3 WHERE org_id = $1 AND slug = $2", &[&org.0, &slug, &ligar]).await.map_err(e)?;
+    if !ligar {
+        // Desligar no meio: o que estava em andamento fica pausado (visível), nunca preso em "executando".
+        cli.execute("UPDATE agente_execucoes SET estado = 'pausada' WHERE org_id = $1 AND agente = $2 AND estado = 'executando'", &[&org.0, &slug])
+            .await
+            .map_err(e)?;
+    }
     dados::auditar(cli, org, Some(usuario), None, if ligar { "agente_ligado" } else { "agente_desligado" }, slug, serde_json::json!({})).await?;
     Ok(true)
 }
