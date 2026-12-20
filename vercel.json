@@ -1,4 +1,15 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "rewrites": [{ "source": "/(.*)", "destination": "/api/painel" }]
+  "rewrites": [
+    {
+      "source": "/(.*)",
+      "destination": "/api/painel"
+    }
+  ],
+  "crons": [
+    {
+      "path": "/api/tarefas/verificar",
+      "schedule": "*/5 * * * *"
+    }
+  ]
 }

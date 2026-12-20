@@ -11,13 +11,41 @@ Painel web das rotinas com IA: Rust (axum + maud) em uma função do Vercel, Pos
 | `TOWER_SENHA` | Senha única do login. |
 | `TOWER_SEGREDO` | Segredo do HMAC do cookie `tower_sessao`. |
 | `TOWER_TOKEN` | Bearer das rotas `/api/*` (agente). |
+| `CRON_SECRET` | Bearer da rota agendada `/api/tarefas/verificar` (o Vercel o envia sozinho nos crons). Sem ele a rota responde 503. |
+| `TOWER_RETENCAO_DIAS` | Opcional. Execuções mais velhas que isso são apagadas pela rota agendada (padrão 90). |
 
-Sem alguma delas o painel responde 500 e nunca abre sem senha.
+As quatro primeiras são obrigatórias: sem alguma delas o painel responde 500 e nunca abre sem senha.
+
+## Banco e migrações
+
+`migrations/` tem arquivos numerados (`0001.sql`, `0002_seguro.sql`, ...) e a tabela `schema_migrations` guarda o que já
+foi aplicado. Na partida a frio só roda o que falta, sob `pg_advisory_xact_lock`. Nunca edite uma migração publicada:
+mudança nova vira o próximo arquivo e entra na lista `MIGRACOES` de `src/db.rs`.
+
+## Verificação agendada
+
+`vercel.json` tem um cron a cada 5 minutos chamando `/api/tarefas/verificar` (o Vercel chama por GET; POST também
+vale, ambos com `Authorization: Bearer $CRON_SECRET`). A rota abre e resolve alertas de fluxo atrasado (tabela
+`alertas`, um aberto por fluxo e tipo), encerra comandos vencidos e apaga execuções além da retenção. O aviso passa pela
+interface `Notificador` (`src/alertas.rs`); hoje só há a implementação que registra no log, o envio de e-mail fica para
+depois. Cada alerta novo gera uma linha de log `alerta aberto: fluxo=... tipo=...`.
+
+Atenção: no plano Hobby do Vercel o cron roda no máximo uma vez por dia e o deploy com `*/5` pode ser recusado. Para a
+frequência de 5 minutos é preciso o plano Pro; no Hobby, troque o `schedule` por um diário ou chame a rota de fora
+(`curl -H "Authorization: Bearer $CRON_SECRET" https://<painel>/api/tarefas/verificar`).
+
+## Segurança
+
+- Sessão: cookie `tower_sessao` opaco (`<id>.<hmac>`), validade de 7 dias, revogável (`/sair` revoga no banco).
+- Login: corpo de até 4 KB e 10 senhas erradas em 15 minutos por IP viram 429 (IP vindo de `x-real-ip` / `x-forwarded-for`).
+- POSTs do painel (`pausar`, `rodar`, `notas`, `sair`) exigem `Sec-Fetch-Site: same-origin` ou `Origin` igual ao `Host`;
+  a CSP tem `form-action 'self'`.
+- Erros de banco vão para o log do servidor; a tela e o JSON mostram só um código de correlação.
 
 ## Rodar local
 
 ```sh
-docker run -d --name tower-pg -p 55432:5432 -e POSTGRES_PASSWORD=torre postgres:16
+docker run --rm -d --name tower-pg -p 55432:5432 -e POSTGRES_PASSWORD=torre postgres:16
 export DATABASE_URL='postgres://postgres:torre@127.0.0.1:55432/postgres?sslmode=disable'
 export TOWER_SENHA=senha TOWER_SEGREDO=segredo TOWER_TOKEN=token
 cargo run --bin dev          # http://127.0.0.1:8787 (cookie sem Secure)
@@ -34,7 +62,7 @@ curl -X POST localhost:8787/api/ingest -H 'Authorization: Bearer token' -H 'Cont
 
 ```sh
 export DATABASE_URL_TEST='postgres://postgres:torre@127.0.0.1:55432/postgres?sslmode=disable'
-cargo test                    # sem DATABASE_URL_TEST os testes de integração são pulados
+cargo test                    # sem DATABASE_URL_TEST os testes de integração são pulados (com CI definido, falham)
 cargo clippy --all-targets -- -D warnings
 ```
 
