@@ -2,7 +2,7 @@
 
 Painel = função Rust no Vercel (`api/`), banco Postgres (env `DATABASE_URL`).
 Agente = CLI Rust local (`agente/`) rodado pelo cron a cada minuto.
-Toda chamada do agente leva `Authorization: Bearer $TORRE_TOKEN`. Token errado/ausente: 401.
+Toda chamada do agente leva `Authorization: Bearer $TORRE_TOKEN`. Token errado, ausente, revogado ou vencido: 401. Cada token pertence a uma organização e a escopos: `/api/ingest` exige `ingest`, `/api/agente/estado` exige `leitura`, `/api/agente/comandos/{id}/confirmar` exige `comandos`; escopo faltando: 403. Todos os dados lidos e gravados são os da organização do token.
 JSON em snake_case. Datas RFC 3339 com fuso.
 
 ## POST /api/ingest

@@ -8,9 +8,10 @@ Painel web das rotinas com IA: Rust (axum + maud) em uma função do Vercel, Pos
 | Nome | Uso |
 |---|---|
 | `DATABASE_URL` | Postgres (Neon com TLS; local com `?sslmode=disable`). A migração roda na partida a frio. |
-| `TOWER_SENHA` | Senha única do login. |
+| `TOWER_SENHA` | Senha do administrador criado na primeira partida (banco sem usuários). Depois o login usa a tabela `usuarios` (e-mail + senha argon2id). |
+| `TOWER_ADMIN_EMAIL` | Opcional (padrão `admin@axapps.local`). E-mail desse administrador, dono da organização `axapps`. |
 | `TOWER_SEGREDO` | Segredo do HMAC do cookie `tower_sessao`. |
-| `TOWER_TOKEN` | Bearer das rotas `/api/*` (agente). |
+| `TOWER_TOKEN` | Bearer do agente atual; na primeira partida sem tokens é registrado (só o hash) como token de `axapps` com os escopos ingest, leitura e comandos. |
 | `CRON_SECRET` | Bearer da rota agendada `/api/tarefas/verificar` (o Vercel o envia sozinho nos crons). Sem ele a rota responde 503. |
 | `TOWER_RETENCAO_DIAS` | Opcional. Execuções mais velhas que isso são apagadas pela rota agendada (padrão 90). |
 
@@ -34,11 +35,23 @@ Atenção: no plano Hobby do Vercel o cron roda no máximo uma vez por dia e o d
 frequência de 5 minutos é preciso o plano Pro; no Hobby, troque o `schedule` por um diário ou chame a rota de fora
 (`curl -H "Authorization: Bearer $CRON_SECRET" https://<painel>/api/tarefas/verificar`).
 
+## Multiempresa
+
+Dados pertencem a uma organização (`org_id` em fluxos, execuções, comandos e alertas; slug único por organização). O tipo
+`Org` é obrigatório em toda função de `src/dados.rs` e vem da sessão (painel) ou do token (API), nunca do pedido. Papéis:
+`leitor` vê; `operador` pausa, roda e anota; `dono` também gerencia `/config/tokens`, `/config/membros` e `/auditoria`
+(403 para os demais). Tokens da API têm escopos: `ingest` (`/api/ingest`), `leitura` (`/api/agente/estado`), `comandos`
+(confirmar); revogado, vencido ou desconhecido é 401, escopo faltando é 403. Organização nova só pelo comando:
+
+```sh
+DATABASE_URL=... cargo run --bin torre-admin -- criar-org <slug> <nome> <email-dono>   # imprime a senha inicial
+```
+
 ## Segurança
 
 - Sessão: cookie `tower_sessao` opaco (`<id>.<hmac>`), validade de 7 dias, revogável (`/sair` revoga no banco).
-- Login: corpo de até 4 KB e 10 senhas erradas em 15 minutos por IP viram 429 (IP vindo de `x-real-ip` / `x-forwarded-for`).
-- POSTs do painel (`pausar`, `rodar`, `notas`, `sair`) exigem `Sec-Fetch-Site: same-origin` ou `Origin` igual ao `Host`;
+- Login por e-mail e senha (argon2id), com ação gravada em `auditoria`. Corpo de até 4 KB e 10 senhas erradas em 15 minutos por IP viram 429 (IP vindo de `x-real-ip` / `x-forwarded-for`).
+- POSTs do painel (`pausar`, `rodar`, `notas`, `sair`) exigem `Sec-Fetch-Site: same-origin` ou `Origin` igual ao `Host` ou ao `x-forwarded-host`;
   a CSP tem `form-action 'self'`.
 - Erros de banco vão para o log do servidor; a tela e o JSON mostram só um código de correlação.
 
