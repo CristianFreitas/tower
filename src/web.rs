@@ -1,6 +1,7 @@
 //! Roteador axum: guarda de autenticação, API do agente e telas HTML (maud).
 
-use crate::alertas::{self, Notificador, NotificadorLog};
+use crate::alertas::{self, Notificador};
+use crate::conciliacao;
 use crate::dados::{self, ErroIngest, Org, Papel, Rodar};
 use crate::{agenda, auth, config::Config, db::{Bootstrap, Db}, estilo::CSS, svg, tempo};
 use axum::{
@@ -25,25 +26,35 @@ pub const LIMITE_CORPO: usize = 4 * 1024 * 1024;
 /// Corpo do login: só uma senha.
 pub const LIMITE_LOGIN: usize = 4 * 1024;
 
+/// Relógio do painel; os testes injetam um para vencer a janela de um lote sem esperar.
+pub type Relogio = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
+
 pub struct Estado {
     pub cfg: Result<Config, String>,
     pub db: Db,
     pub notificador: Arc<dyn Notificador>,
+    pub relogio: Relogio,
 }
 
 impl Estado {
     pub fn novo(cfg: Result<Config, String>) -> Arc<Estado> {
-        Self::com_notificador(cfg, Arc::new(NotificadorLog))
+        Self::com_notificador(cfg, alertas::notificador_do_env())
     }
     pub fn com_notificador(cfg: Result<Config, String>, notificador: Arc<dyn Notificador>) -> Arc<Estado> {
+        Self::completo(cfg, notificador, Arc::new(Utc::now))
+    }
+    pub fn completo(cfg: Result<Config, String>, notificador: Arc<dyn Notificador>, relogio: Relogio) -> Arc<Estado> {
         let (url, boot) = match &cfg {
             Ok(c) => (c.database_url.clone(), Some(Bootstrap { email: c.admin_email.clone(), senha: c.senha.clone(), token: c.token.clone() })),
             Err(_) => (String::new(), None),
         };
-        Arc::new(Estado { cfg, db: Db::com_bootstrap(&url, boot), notificador })
+        Arc::new(Estado { cfg, db: Db::com_bootstrap(&url, boot), notificador, relogio })
     }
     fn cfg(&self) -> &Config {
         self.cfg.as_ref().expect("guarda garante config")
+    }
+    fn agora(&self) -> DateTime<Utc> {
+        (self.relogio)()
     }
 }
 
@@ -68,7 +79,12 @@ pub fn router(estado: Arc<Estado>) -> Router {
         .route("/execucoes/{id}", get(execucao_pagina))
         .route("/analises", get(analises))
         .route("/comandos", get(comandos_pagina))
+        .route("/incidentes", get(incidentes_pagina))
+        .route("/incidentes/{id}", get(incidente_pagina))
+        .route("/incidentes/{id}/encerrar", post(incidente_encerrar))
         .route("/api/ingest", post(api_ingest))
+        .route("/api/lotes", post(api_lote))
+        .route("/api/confirmacoes", post(api_confirmacao))
         .route("/api/agente/estado", get(api_estado))
         .route("/api/agente/comandos/{id}/confirmar", post(api_confirmar))
         // O cron do Vercel chama por GET; POST fica para chamada manual. Ambos exigem o CRON_SECRET.
@@ -148,7 +164,7 @@ async fn guarda(State(st): S, req: Request, next: Next) -> Response {
 /// Escopo que a rota da API exige do token (`None`: qualquer token válido).
 fn escopo_da_rota(caminho: &str) -> Option<&'static str> {
     match caminho {
-        "/api/ingest" => Some("ingest"),
+        "/api/ingest" | "/api/lotes" | "/api/confirmacoes" => Some("ingest"),
         "/api/agente/estado" => Some("leitura"),
         c if c.starts_with("/api/agente/comandos/") => Some("comandos"),
         _ => None,
@@ -367,6 +383,7 @@ fn icone_nav(nome: &str) -> Markup {
         "chave" => r#"<circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M16 7l3 3M14 9l2 2"/>"#,
         "pessoas" => r#"<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c0-3.6 2.9-6 6.5-6s6.5 2.4 6.5 6M16 4.8a3.5 3.5 0 010 6.4M18 14.4c2 .8 3.5 2.6 3.5 5.6"/>"#,
         "lista" => r#"<path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/>"#,
+        "alerta" => r#"<path d="M12 3.5l9.5 16.5h-19zM12 10v4.5M12 17.2h.01"/>"#,
         "comandos" => r#"<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M7.5 9.5l3 2.5-3 2.5M13 15h4"/>"#,
         _ => r#"<path d="M14 4h4a2 2 0 012 2v12a2 2 0 01-2 2h-4M10 16l-4-4 4-4M6 12h10"/>"#,
     };
@@ -426,7 +443,7 @@ fn pagina(ctx: Option<&Painel>, titulo: &str, ativo: &str, corpo: Markup) -> Mar
                         }
                     }
                     nav aria-label="Principal" {
-                        (item("/", "geral", "Visão geral")) (item("/analises", "analises", "Análises")) (item("/comandos", "comandos", "Comandos"))
+                        (item("/", "geral", "Visão geral")) (item("/analises", "analises", "Análises")) (item("/incidentes", "alerta", "Incidentes")) (item("/comandos", "comandos", "Comandos"))
                         @if ctx.is_some_and(|c| c.info.papel == Papel::Dono) {
                             (item("/config/tokens", "chave", "Tokens")) (item("/config/membros", "pessoas", "Membros")) (item("/auditoria", "lista", "Auditoria"))
                         }
@@ -688,6 +705,7 @@ async fn inicio(State(st): S, p: Painel) -> Response {
     let cli = cli!(st);
     let resumos = tenta!(dados::resumos(&cli, p.org()).await);
     let k = tenta!(dados::kpis(&cli, p.org()).await);
+    let n_incidentes = tenta!(conciliacao::contar_abertos(&cli, p.org()).await);
     let agora = Utc::now();
     let n_atrasados = resumos.iter().filter(|r| atrasado(r, agora)).count();
     let n_longos = resumos.iter().filter(|r| r.rodando_alem_do_normal(agora)).count();
@@ -702,7 +720,7 @@ async fn inicio(State(st): S, p: Painel) -> Response {
     let atencao: Vec<(&dados::ResumoFluxo, Vec<(&'static str, String)>)> =
         resumos.iter().map(|r| (r, motivos(r, agora))).filter(|(_, m)| !m.is_empty()).collect();
     let frase = frase_resumo(k.falhas_24h as usize, n_atrasados, n_longos);
-    let ok = atencao.is_empty() && k.falhas_24h == 0;
+    let ok = atencao.is_empty() && k.falhas_24h == 0 && n_incidentes == 0;
     let taxa = k.taxa_7d.map(|t| format!("{t:.0}%")).unwrap_or_else(|| "-".into());
     let hora = agora.with_timezone(&Sao_Paulo).format("%H:%M");
     let corpo = html! {
@@ -735,6 +753,7 @@ async fn inicio(State(st): S, p: Painel) -> Response {
             div class="kpi" { b { (k.falhas_24h) } span { "falhas em 24 h" } }
             div class="kpi" { b { (n_atrasados) } span { "atrasadas" } }
             div class="kpi" { b { (n_pausados) } span { "pausadas" } }
+            div class="kpi" { a href="/incidentes" { b { (n_incidentes) } span { "incidentes abertos" } } }
         }
         @for (proj, fl) in &grupos {
             section class="grupo" {
@@ -1143,6 +1162,165 @@ async fn comandos_pagina(State(st): S, p: Painel) -> Response {
     pagina(Some(&p), "Comandos", "/comandos", corpo).into_response()
 }
 
+// ---------- incidentes ----------
+
+fn pilula_incidente(estado: &str) -> Markup {
+    let (classe, ic, rotulo) = match estado {
+        "aberto" => ("p-falha", "falha", "Aberto"),
+        "recuperado" => ("p-sucesso", "sucesso", "Recuperado"),
+        _ => ("p-pausado", "pausado", "Encerrado à mão"),
+    };
+    html! { span class=(format!("pilula {classe}")) { (icone(ic)) (rotulo) } }
+}
+
+fn rotulo_tipo(t: &str) -> &'static str {
+    match t {
+        "resultado_parcial" => "Resultado parcial",
+        "atrasado" => "Atrasado",
+        _ => "Falhou",
+    }
+}
+
+fn faltando(l: &conciliacao::IncidenteLinha) -> String {
+    if l.lote.is_some() { format!("{} de {} sem confirmação", (l.esperado - l.confirmado).max(0), l.esperado) } else { "-".into() }
+}
+
+fn tabela_incidentes(ls: &[conciliacao::IncidenteLinha], agora: DateTime<Utc>, vazio: &str) -> Markup {
+    html! {
+        div class="painel tab" {
+            table class="tabela" {
+                thead { tr { th { "Incidente" } th { "Fluxo" } th { "Lote" } th { "Tipo" } th { "Confirmado" } th { "Estado" } th { "Aberto" } } }
+                tbody {
+                    @for l in ls {
+                        tr {
+                            td data-r="Incidente" { a href=(format!("/incidentes/{}", l.id)) { "#" (l.id) } }
+                            td data-r="Fluxo" { (l.fluxo) }
+                            td data-r="Lote" { (l.lote.as_deref().unwrap_or("-")) }
+                            td data-r="Tipo" { (rotulo_tipo(&l.tipo)) }
+                            td data-r="Confirmado" { @if l.lote.is_some() { (l.confirmado) " de " (l.esperado) " (" (faltando(l)) ")" } @else { "-" } }
+                            td data-r="Estado" { (pilula_incidente(&l.estado)) }
+                            td data-r="Aberto" { (quando(l.aberto_em, agora)) }
+                        }
+                    }
+                    @if ls.is_empty() { tr { td colspan="7" data-r="" class="mudo" { (vazio) } } }
+                }
+            }
+        }
+    }
+}
+
+async fn incidentes_pagina(State(st): S, p: Painel) -> Response {
+    let cli = cli!(st);
+    let agora = st.agora();
+    let (abertos, outros) = tenta!(conciliacao::listar(&cli, p.org()).await);
+    let esperando = tenta!(conciliacao::aguardando(&cli, p.org(), agora).await);
+    let corpo = html! {
+        div class="cab" { h1 { "Incidentes" } p { "Lotes que não chegaram inteiros dentro da janela e automações atrasadas. Fecham sozinhos quando tudo é confirmado." } }
+        h2 { "Abertos" }
+        (tabela_incidentes(&abertos, agora, "Nenhum incidente aberto."))
+        @if !esperando.is_empty() {
+            h2 { "Aguardando confirmação" }
+            div class="painel tab" {
+                table class="tabela" {
+                    thead { tr { th { "Fluxo" } th { "Lote" } th { "Confirmado" } th { "Janela vence" } } }
+                    tbody {
+                        @for l in &esperando {
+                            tr {
+                                td data-r="Fluxo" { (l.fluxo) }
+                                td data-r="Lote" { (l.lote) }
+                                td data-r="Confirmado" { (l.confirmado) " de " (l.esperado) }
+                                td data-r="Janela vence" { (quando(l.janela_ate, agora)) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        h2 { "Recuperados e encerrados" }
+        (tabela_incidentes(&outros, agora, "Nada recuperado ainda."))
+    };
+    pagina(Some(&p), "Incidentes", "/incidentes", corpo).into_response()
+}
+
+async fn incidente_pagina(State(st): S, p: Painel, Path(id): Path<i64>) -> Response {
+    let cli = cli!(st);
+    let agora = st.agora();
+    let Some(d) = tenta!(conciliacao::detalhe(&cli, p.org(), id).await) else {
+        return pagina_erro(StatusCode::NOT_FOUND, "Incidente não encontrado.");
+    };
+    let i = &d.inc;
+    let pode_encerrar = i.estado == "aberto" && p.info.papel >= Papel::Operador;
+    let corpo = html! {
+        a class="voltar" href="/incidentes" { "← Incidentes" }
+        div class="cab" {
+            h1 { "Incidente #" (i.id) " " (pilula_incidente(&i.estado)) }
+            p { (rotulo_tipo(&i.tipo)) ": " (i.fluxo) @if let Some(l) = &i.lote { " / lote " (l) } }
+        }
+        @if i.lote.is_some() {
+            div class="kpis" {
+                div class="kpi" { b { (i.esperado) } span { "esperado" } }
+                div class="kpi" { b { (i.confirmado) } span { "confirmado" } }
+                div class="kpi" { b { (d.faltam) } span { "faltando" } }
+            }
+        }
+        @if let Some(n) = &d.nota { p { b { "Nota do encerramento: " } (n) } }
+        @if i.lote.is_some() {
+            h2 { "Itens sem confirmação" }
+            div class="painel" {
+                @if d.faltantes.is_empty() { p class="mudo" { "Nenhum: todos os itens foram confirmados." } }
+                @else {
+                    p class="mudo" { "Só os 8 primeiros caracteres do hash de cada item (a Tower nunca guarda o ID original)." }
+                    p { @for h in &d.faltantes { code { (h) } " " } }
+                    @if d.faltam > d.faltantes.len() as i64 { p class="mudo" { "e mais " (d.faltam - d.faltantes.len() as i64) } }
+                }
+            }
+        }
+        h2 { "Linha do tempo" }
+        div class="painel tab" {
+            table class="tabela" {
+                thead { tr { th { "Quando" } th { "O que aconteceu" } } }
+                tbody {
+                    @for (quando_ev, txt) in &d.linha_do_tempo {
+                        tr { td data-r="Quando" { (quando(*quando_ev, agora)) " " span class="mudo" { "(" (tempo::curto(*quando_ev)) ")" } } td data-r="O que aconteceu" { (txt) } }
+                    }
+                }
+            }
+        }
+        @if pode_encerrar {
+            h2 { "Encerrar à mão" }
+            form class="painel" method="post" action=(format!("/incidentes/{}/encerrar", i.id)) {
+                label for="nota" { "Nota (obrigatória): por que está encerrando" }
+                input id="nota" name="nota" type="text" maxlength="500" required;
+                button type="submit" { "Encerrar incidente" }
+            }
+        }
+    };
+    pagina(Some(&p), &format!("Incidente {id}"), "/incidentes", corpo).into_response()
+}
+
+#[derive(Deserialize)]
+struct EncerrarForm {
+    #[serde(default)]
+    nota: String,
+}
+
+async fn incidente_encerrar(State(st): S, p: Painel, Path(id): Path<i64>, Form(f): Form<EncerrarForm>) -> Response {
+    exigir!(p, Papel::Operador);
+    let nota = dados::limpa(f.nota.trim());
+    if nota.is_empty() {
+        return pagina_erro(StatusCode::BAD_REQUEST, "Para encerrar à mão é preciso escrever uma nota.");
+    }
+    if nota.chars().count() > 500 {
+        return pagina_erro(StatusCode::BAD_REQUEST, "A nota passa de 500 caracteres.");
+    }
+    let mut cli = cli!(st);
+    match tenta!(conciliacao::encerrar(&mut cli, p.org(), id, p.usuario(), &nota, st.agora()).await) {
+        conciliacao::Encerro::Ok => Redirect::to(&format!("/incidentes/{id}")).into_response(),
+        conciliacao::Encerro::NaoEncontrado => pagina_erro(StatusCode::NOT_FOUND, "Incidente não encontrado."),
+        conciliacao::Encerro::NaoEstaAberto => pagina_erro(StatusCode::CONFLICT, "Este incidente já não está aberto."),
+    }
+}
+
 // ---------- organização: troca, tokens, membros, auditoria ----------
 
 #[derive(Deserialize)]
@@ -1503,16 +1681,102 @@ async fn api_confirmar(State(st): S, api: Api, Path(id): Path<i64>, corpo: Resul
     }
 }
 
+#[derive(Deserialize)]
+struct LoteCorpo {
+    fluxo: String,
+    lote: String,
+    ids_hash: Vec<String>,
+    janela_min: Option<i64>,
+}
+
+#[derive(Deserialize)]
+struct ConfirmacaoCorpo {
+    fluxo: String,
+    lote: String,
+    ids_hash: Vec<String>,
+}
+
+/// Abre (ou completa, de forma idempotente) um lote com os hashes dos IDs esperados.
+async fn api_lote(State(st): S, org: Org, corpo: Result<Bytes, BytesRejection>) -> Response {
+    let corpo = match corpo_ou_erro(corpo) {
+        Ok(c) => c,
+        Err(r) => return *r,
+    };
+    let c: LoteCorpo = match serde_json::from_slice(&corpo) {
+        Ok(c) => c,
+        Err(e) => return json_erro(StatusCode::BAD_REQUEST, &format!("JSON inválido: {e}")),
+    };
+    let validado = conciliacao::validar_chave(&c.fluxo, &c.lote)
+        .and_then(|_| conciliacao::validar_hashes(&c.ids_hash))
+        .and_then(|h| conciliacao::validar_janela(c.janela_min).map(|j| (h, j)));
+    let (hashes, janela) = match validado {
+        Ok(v) => v,
+        Err(m) => return json_erro(StatusCode::BAD_REQUEST, &m),
+    };
+    let mut cli = match st.db.client().await {
+        Ok(c) => c,
+        Err(m) => return json_erro_interno(&m),
+    };
+    let agora = st.agora();
+    let r = match conciliacao::registrar_lote(&mut cli, org, &c.fluxo, &c.lote, &hashes, janela, agora).await {
+        Ok(r) => r,
+        Err(m) => return json_erro_interno(&m),
+    };
+    axum::Json(json!({
+        "fluxo": c.fluxo, "lote": c.lote, "esperado": r.esperado, "novos": r.novos, "criado": r.criado,
+        "janela_ate": r.janela_ate.with_timezone(&Sao_Paulo).to_rfc3339(),
+    }))
+    .into_response()
+}
+
+/// Confirma itens de um lote; avalia o lote na hora (recuperação comprovada) e avisa se algo mudou.
+async fn api_confirmacao(State(st): S, org: Org, corpo: Result<Bytes, BytesRejection>) -> Response {
+    let corpo = match corpo_ou_erro(corpo) {
+        Ok(c) => c,
+        Err(r) => return *r,
+    };
+    let c: ConfirmacaoCorpo = match serde_json::from_slice(&corpo) {
+        Ok(c) => c,
+        Err(e) => return json_erro(StatusCode::BAD_REQUEST, &format!("JSON inválido: {e}")),
+    };
+    let validado = conciliacao::validar_chave(&c.fluxo, &c.lote).and_then(|_| conciliacao::validar_hashes(&c.ids_hash));
+    let hashes = match validado {
+        Ok(h) => h,
+        Err(m) => return json_erro(StatusCode::BAD_REQUEST, &m),
+    };
+    let mut cli = match st.db.client().await {
+        Ok(c) => c,
+        Err(m) => return json_erro_interno(&m),
+    };
+    let agora = st.agora();
+    let r = match conciliacao::confirmar(&mut cli, org, &c.fluxo, &c.lote, &hashes, agora).await {
+        Ok(conciliacao::Confirmacao::LoteInexistente) => return json_erro(StatusCode::NOT_FOUND, "lote inexistente"),
+        Ok(conciliacao::Confirmacao::Ok { recebidos, confirmados, ja_confirmados, ignorados, esperado, confirmado_total }) => {
+            json!({ "recebidos": recebidos, "confirmados": confirmados, "ja_confirmados": ja_confirmados, "ignorados": ignorados,
+                    "esperado": esperado, "confirmado_total": confirmado_total })
+        }
+        Err(m) => return json_erro_interno(&m),
+    };
+    if let Err(m) = conciliacao::avaliar(&mut cli, org, Some((&c.fluxo, &c.lote)), agora).await {
+        return json_erro_interno(&m);
+    }
+    if let Err(m) = conciliacao::notificar_pendentes(&cli, org, st.notificador.as_ref(), agora).await {
+        return json_erro_interno(&m);
+    }
+    axum::Json(r).into_response()
+}
+
 /// Verificação agendada (cron): abre/resolve alertas de atraso, expira comandos e aplica a retenção.
 async fn api_verificar(State(st): S) -> Response {
     let mut cli = match st.db.client().await {
         Ok(c) => c,
         Err(m) => return json_erro_interno(&m),
     };
-    match alertas::verificar(&mut cli, Utc::now(), st.cfg().retencao_dias, st.notificador.as_ref()).await {
+    match alertas::verificar(&mut cli, st.agora(), st.cfg().retencao_dias, st.notificador.as_ref()).await {
         Ok(r) => axum::Json(json!({
             "atrasados": r.atrasados, "abertos": r.abertos, "resolvidos": r.resolvidos,
             "comandos_expirados": r.comandos_expirados, "execucoes_apagadas": r.execucoes_apagadas,
+            "lotes_abertos": r.lotes_abertos, "lotes_recuperados": r.lotes_recuperados,
         }))
         .into_response(),
         Err(m) => json_erro_interno(&m),

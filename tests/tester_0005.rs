@@ -201,7 +201,7 @@ async fn t6_verificacao_agendada() {
             assert_eq!(r.status, 401, "{m} {nome}");
         }
     }
-    let n0: i64 = db.query_one("SELECT count(*) FROM alertas WHERE fluxo=$1", &[&slug]).await.unwrap().get(0);
+    let n0: i64 = db.query_one("SELECT count(*) FROM incidentes WHERE fluxo=$1 AND tipo='atrasado'", &[&slug]).await.unwrap().get(0);
     assert_eq!(n0, 0, "sem segredo não roda");
     // cookie de sessão não substitui o segredo
     let ck = cookie_sessao(&u).await;
@@ -217,19 +217,19 @@ async fn t6_verificacao_agendada() {
         assert_eq!(h.await.unwrap(), 200);
     }
     assert_eq!(chamar(&app, "GET", "/api/tarefas/verificar", Some(CRON), None, None).await.status, 200);
-    let n: i64 = db.query_one("SELECT count(*) FROM alertas WHERE fluxo=$1 AND resolvido_em IS NULL", &[&slug]).await.unwrap().get(0);
+    let n: i64 = db.query_one("SELECT count(*) FROM incidentes WHERE fluxo=$1 AND tipo='atrasado' AND estado='aberto'", &[&slug]).await.unwrap().get(0);
     assert_eq!(n, 1, "alerta duplicado");
-    let t: i64 = db.query_one("SELECT count(*) FROM alertas WHERE fluxo=$1", &[&slug]).await.unwrap().get(0);
+    let t: i64 = db.query_one("SELECT count(*) FROM incidentes WHERE fluxo=$1 AND tipo='atrasado'", &[&slug]).await.unwrap().get(0);
     assert_eq!(t, 1);
     // fluxo pausado resolve
     db.execute("UPDATE fluxos SET pausado=true WHERE slug=$1", &[&slug]).await.unwrap();
     chamar(&app, "POST", "/api/tarefas/verificar", Some(CRON), None, None).await;
-    let n: i64 = db.query_one("SELECT count(*) FROM alertas WHERE fluxo=$1 AND resolvido_em IS NULL", &[&slug]).await.unwrap().get(0);
+    let n: i64 = db.query_one("SELECT count(*) FROM incidentes WHERE fluxo=$1 AND tipo='atrasado' AND estado='aberto'", &[&slug]).await.unwrap().get(0);
     assert_eq!(n, 0);
     // pausa de novo atrasa: reabre (novo registro), ainda no máximo 1 aberto
     db.execute("UPDATE fluxos SET pausado=false WHERE slug=$1", &[&slug]).await.unwrap();
     chamar(&app, "POST", "/api/tarefas/verificar", Some(CRON), None, None).await;
-    let n: i64 = db.query_one("SELECT count(*) FROM alertas WHERE fluxo=$1 AND resolvido_em IS NULL", &[&slug]).await.unwrap().get(0);
+    let n: i64 = db.query_one("SELECT count(*) FROM incidentes WHERE fluxo=$1 AND tipo='atrasado' AND estado='aberto'", &[&slug]).await.unwrap().get(0);
     assert_eq!(n, 1);
 }
 
@@ -306,7 +306,7 @@ async fn t9_migracao_sobre_banco_de_producao() {
     let e: bool = d.query_one("SELECT expira_em > now() FROM comandos", &[]).await.unwrap().get(0);
     assert!(e, "comando antigo pendente ganha 1 h de validade");
     let v: Vec<String> = d.query("SELECT versao FROM schema_migrations ORDER BY versao", &[]).await.unwrap().iter().map(|r| r.get(0)).collect();
-    assert_eq!(v, vec!["0001", "0002_seguro", "0003_multiempresa"]);
+    assert_eq!(v, vec!["0001", "0002_seguro", "0003_multiempresa", "0004_conciliacao"]);
     // chave repetida entre fluxos agora vale; no mesmo fluxo não
     let axa = "(SELECT id FROM organizacoes WHERE slug='axapps')";
     d.batch_execute(&format!("INSERT INTO execucoes (org_id,chave,fluxo,inicio,status) VALUES ({axa},'k1','b',now(),'sucesso')")).await.unwrap();

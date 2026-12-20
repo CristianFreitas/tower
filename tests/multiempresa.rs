@@ -568,8 +568,13 @@ async fn torre_admin_cria_org_e_imprime_a_senha() {
 #[derive(Default)]
 struct Aviso(std::sync::Mutex<Vec<(i64, String)>>);
 impl tower_panel::alertas::Notificador for Aviso {
-    fn notificar(&self, a: &tower_panel::alertas::AlertaNovo) {
-        self.0.lock().unwrap().push((a.org_id, a.fluxo.clone()));
+    fn notificar<'a>(&'a self, a: &'a tower_panel::alertas::Aviso) -> tower_panel::alertas::Futuro<'a> {
+        Box::pin(async move {
+            if a.evento == tower_panel::alertas::Evento::Aberto {
+                self.0.lock().unwrap().push((a.org_id, a.fluxo.clone()));
+            }
+            tower_panel::alertas::Entrega::Enviado
+        })
     }
 }
 
@@ -590,7 +595,7 @@ async fn verificacao_agendada_percorre_cada_organizacao() {
     let mut avisos = notif.0.lock().unwrap().clone();
     avisos.sort();
     assert_eq!(avisos, vec![(a, "mesmo-slug".to_string()), (b, "mesmo-slug".to_string())]);
-    let por_org: Vec<i64> = d.query("SELECT org_id FROM alertas ORDER BY org_id", &[]).await.unwrap().iter().map(|r| r.get(0)).collect();
+    let por_org: Vec<i64> = d.query("SELECT org_id FROM incidentes WHERE tipo='atrasado' ORDER BY org_id", &[]).await.unwrap().iter().map(|r| r.get(0)).collect();
     assert_eq!(por_org, vec![a, b]);
     // Segunda passada: nada novo. A retenção de uma organização não apaga a da outra.
     d.execute("INSERT INTO execucoes (org_id, chave, fluxo, inicio, status) VALUES ($1, 'velha', 'mesmo-slug', now() - interval '400 days', 'sucesso'), ($2, 'nova', 'mesmo-slug', now(), 'sucesso')", &[&a, &b]).await.unwrap();

@@ -89,7 +89,7 @@ label{font-weight:550}
 .resumo .selo-grande .ic{width:22px;height:22px}
 .resumo h1{font-size:26px}
 .resumo p{margin:0;color:var(--mudo);font-size:14px}
-.kpis{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px;margin-bottom:24px}
+.kpis{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px;margin-bottom:24px}
 .kpi{padding:14px 16px}
 .kpi b{display:block;font-size:26px;line-height:1.15;font-weight:650;letter-spacing:-.02em}
 .kpi span{color:var(--mudo);font-size:13px}

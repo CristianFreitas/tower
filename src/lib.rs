@@ -3,6 +3,7 @@
 pub mod agenda;
 pub mod alertas;
 pub mod auth;
+pub mod conciliacao;
 pub mod config;
 pub mod dados;
 pub mod db;

@@ -555,8 +555,13 @@ async fn comando_vencido_nao_e_entregue_e_nao_trava_um_novo() {
 struct Contador(std::sync::Mutex<Vec<String>>);
 
 impl tower_panel::alertas::Notificador for Contador {
-    fn notificar(&self, a: &tower_panel::alertas::AlertaNovo) {
-        self.0.lock().unwrap().push(a.fluxo.clone());
+    fn notificar<'a>(&'a self, a: &'a tower_panel::alertas::Aviso) -> tower_panel::alertas::Futuro<'a> {
+        Box::pin(async move {
+            if a.evento == tower_panel::alertas::Evento::Aberto {
+                self.0.lock().unwrap().push(a.fluxo.clone());
+            }
+            tower_panel::alertas::Entrega::Enviado
+        })
     }
 }
 
@@ -593,7 +598,7 @@ async fn verificacao_agendada_alerta_uma_vez_resolve_e_aplica_retencao() {
     let avisos = notif.0.lock().unwrap().iter().filter(|f| **f == slug).count();
     assert_eq!(avisos, 1, "avisou {avisos} vezes");
     assert!(!notif.0.lock().unwrap().contains(&ok));
-    let abertos: i64 = db.query_one("SELECT count(*) FROM alertas WHERE fluxo=$1 AND resolvido_em IS NULL", &[&slug]).await.unwrap().get(0);
+    let abertos: i64 = db.query_one("SELECT count(*) FROM incidentes WHERE fluxo=$1 AND tipo='atrasado' AND estado='aberto'", &[&slug]).await.unwrap().get(0);
     assert_eq!(abertos, 1);
     let velha: i64 = db.query_one("SELECT count(*) FROM execucoes WHERE chave=$1", &[&antiga.1]).await.unwrap().get(0);
     assert_eq!(velha, 0);
@@ -601,7 +606,7 @@ async fn verificacao_agendada_alerta_uma_vez_resolve_e_aplica_retencao() {
     // Chegou atividade: o alerta é resolvido e não reabre.
     ingest(&app, json!({ "batimentos": [{ "fluxo": slug, "visto_em": agora_rfc(0) }] })).await;
     tower_panel::alertas::verificar(&mut cli, chrono::Utc::now(), 90, &notif).await.unwrap();
-    let r = db.query_one("SELECT count(*) FILTER (WHERE resolvido_em IS NULL), count(*) FROM alertas WHERE fluxo=$1", &[&slug]).await.unwrap();
+    let r = db.query_one("SELECT count(*) FILTER (WHERE estado='aberto'), count(*) FROM incidentes WHERE fluxo=$1 AND tipo='atrasado'", &[&slug]).await.unwrap();
     assert_eq!((r.get::<_, i64>(0), r.get::<_, i64>(1)), (0, 1));
 
     // Pela rota: o CRON_SECRET abre (GET do cron do Vercel e POST manual), o token do agente não.
