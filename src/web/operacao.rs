@@ -1,0 +1,195 @@
+//! Tela inicial "Operação": título pelo que precisa de gente, contadores, faixa "Agentes agora" e fila por estado.
+
+use super::*;
+use super::agentes::{AGENTES, cartao_agente};
+
+/// Uma linha da fila, já classificada.
+struct Linha<'a> {
+    r: &'a dados::ResumoFluxo,
+    grupo: u8,
+    peso: u8,
+    chave: &'static str,
+    classe: &'static str,
+    forma: &'static str,
+    rotulo: String,
+    desde: Option<DateTime<Utc>>,
+    inc: Option<&'a conciliacao::IncidenteLinha>,
+}
+
+fn classificar<'a>(r: &'a dados::ResumoFluxo, incs: &'a [conciliacao::IncidenteLinha], agora: DateTime<Utc>) -> Linha<'a> {
+    let inc = incs.iter().find(|i| i.fluxo == r.fluxo.slug);
+    let mut l = Linha { r, grupo: 2, peso: 0, chave: "ok", classe: "sucesso", forma: "sucesso", rotulo: "OK".into(), desde: None, inc };
+    let falhou = r.ultimo_status.as_deref() == Some("falha");
+    let parcial = inc.filter(|i| i.lote.is_some());
+    if r.fluxo.pausado {
+        (l.chave, l.classe, l.forma, l.rotulo) = ("pausado", "pausado", "pausado", "Pausado".into());
+    } else if let Some(i) = parcial.filter(|_| !falhou) {
+        (l.grupo, l.peso, l.chave, l.classe, l.forma, l.rotulo) = (0, 1, "parcial", "parcial", "parcial", "Resultado parcial".into());
+        l.desde = Some(i.aberto_em);
+    } else if falhou {
+        (l.grupo, l.peso, l.chave, l.classe, l.forma, l.rotulo) = (0, 0, "falhou", "falha", "falha", "Falhou".into());
+        l.desde = r.ultimo_inicio;
+    } else if atrasado(r, agora) {
+        (l.grupo, l.peso, l.chave, l.classe, l.forma, l.rotulo) = (0, 2, "vencido", "atrasado", "atrasado", "Vencido".into());
+        l.desde = agenda::anterior(&r.fluxo.agenda, agora);
+    } else if r.rodando_alem_do_normal(agora) {
+        let min = r.ultimo_inicio.map(|d| (agora - d).num_minutes()).unwrap_or(0);
+        (l.grupo, l.peso, l.chave, l.classe, l.forma, l.rotulo) = (1, 0, "velho", "velho", "velho", format!("Dado velho há {min} min"));
+        l.desde = r.ultimo_inicio;
+    } else if r.ultimo_status.as_deref() == Some("rodando") {
+        (l.grupo, l.peso, l.chave, l.classe, l.forma, l.rotulo) = (1, 1, "aguardando", "aguardando", "aguardando", "Aguardando".into());
+        l.desde = r.ultimo_inicio;
+    } else if r.ultimo_status.is_none() {
+        (l.grupo, l.peso, l.chave, l.classe, l.forma, l.rotulo) = (1, 2, "aguardando", "aguardando", "aguardando", "Aguardando primeiro evento".into());
+    }
+    l
+}
+
+fn esperado_observado(l: &Linha, agora: DateTime<Utc>) -> Markup {
+    let r = l.r;
+    let sched = if r.fluxo.agenda.trim().is_empty() { "sem agenda".to_string() } else { agenda::descrever(&r.fluxo.agenda) };
+    let ult = r.ultima_atividade().map(|d| tempo::relativo(d, agora));
+    html! {
+        div class="eo" {
+            @match (l.chave, l.inc) {
+                ("parcial", Some(i)) => {
+                    span { "Esperado " b { (i.esperado) } " itens" }
+                    span { "Observado " b { (i.confirmado) } ", faltam " (faltando_n(i)) }
+                }
+                ("falhou", _) => {
+                    span { "Esperado " b { "execução com sucesso" } }
+                    span { "Observado " b { "falhou" } @if let Some(d) = r.ultima_duracao { ", em " (svg::formatar_dur(d)) } }
+                }
+                ("vencido", _) => {
+                    span { "Esperado " b { (sched) } }
+                    span { "Observado " b { @if let Some(u) = &ult { "nada desde " (u) } @else { "nada recebido" } } }
+                }
+                ("velho", _) | ("aguardando", _) => {
+                    span { "Esperado " b { @if let Some(p) = r.p90 { "terminar em até " (svg::formatar_dur(p)) } @else { "terminar a execução" } } }
+                    span { "Observado " b { @if r.ultimo_status.is_some() { "rodando desde " (quando_opt(r.ultimo_inicio, agora)) } @else { "nenhum evento ainda" } } }
+                }
+                ("pausado", _) => { span { "Pausado" } span { "Última atividade " (ult.unwrap_or_else(|| "-".into())) } }
+                _ => {
+                    span { "Esperado " b { (sched) } }
+                    span { "Última execução " b { (ult.unwrap_or_else(|| "-".into())) } @if let Some(d) = r.ultima_duracao { ", " (svg::formatar_dur(d)) } }
+                }
+            }
+        }
+    }
+}
+
+fn faltando_n(i: &conciliacao::IncidenteLinha) -> i32 {
+    (i.esperado - i.confirmado).max(0)
+}
+
+fn linha_html(l: &Linha, agora: DateTime<Utc>, alvo: bool) -> Markup {
+    let f = &l.r.fluxo;
+    let href = match l.inc {
+        Some(i) if l.chave == "parcial" => format!("/incidentes/{}", i.id),
+        _ => format!("/fluxos/{}", url_seg(&f.slug)),
+    };
+    html! {
+        div class=(if alvo { "fila-lin alvo" } else { "fila-lin" }) {
+            div class="est" { (selo_estado(l.classe, l.forma, &l.rotulo)) }
+            div class="nm" {
+                b { a href=(format!("/fluxos/{}", url_seg(&f.slug))) { (f.nome) } }
+                span { (if f.projeto.is_empty() { "sem projeto" } else { f.projeto.as_str() }) @if let Some(i) = l.inc { " · incidente #" (i.id) } }
+            }
+            (esperado_observado(l, agora))
+            div class="pd" {
+                @if let Some(d) = l.desde { b { (tempo::relativo(d, agora)) } small { "desde " (tempo::curto(d)) } }
+                @else { b { "-" } small { "sem pendência" } }
+            }
+            div class="ac" {
+                @if alvo { a class="botao sinal pq" href=(href) { "Revisar" } }
+                @else if l.chave == "aguardando" { span class="mudo" { "Sem ação" } }
+                @else if l.chave == "ok" { a class="botao pq" href=(href) { "Abrir" } }
+                @else { a class="botao pq" href=(href) { "Abrir" } }
+            }
+        }
+    }
+}
+
+pub(super) async fn inicio(State(st): S, p: Painel) -> Response {
+    let cli = cli!(st);
+    let resumos = tenta!(dados::resumos(&cli, p.org()).await);
+    let incs = tenta!(conciliacao::abertos(&cli, p.org()).await);
+    let agora = st.agora();
+    let mut linhas: Vec<Linha> = resumos.iter().map(|r| classificar(r, &incs, agora)).collect();
+    linhas.sort_by_key(|l| (l.grupo, l.peso, l.desde.unwrap_or(agora)));
+    let precisa = linhas.iter().filter(|l| l.grupo == 0).count();
+    let hora = agora.with_timezone(&Sao_Paulo).format("%H:%M");
+    let titulo = if resumos.is_empty() {
+        "Aguardando o primeiro evento".to_string()
+    } else if precisa == 0 {
+        "Tudo em dia".to_string()
+    } else if precisa == 1 {
+        "1 fluxo precisa de você".to_string()
+    } else {
+        format!("{precisa} fluxos precisam de você")
+    };
+    let alvo = linhas.iter().find(|l| l.grupo == 0).map(|l| l.r.fluxo.slug.clone());
+    let contar = |c: &str| linhas.iter().filter(|l| l.chave == c).count();
+    let contadores = [
+        ("parcial", "parcial", "parcial", "Resultado parcial"),
+        ("falhou", "falha", "falha", "Falhou"),
+        ("vencido", "atrasado", "atrasado", "Vencido"),
+        ("velho", "velho", "velho", "Dado velho"),
+        ("aguardando", "aguardando", "aguardando", "Aguardando"),
+        ("pausado", "pausado", "pausado", "Pausado"),
+        ("ok", "sucesso", "sucesso", "OK"),
+    ];
+    let grupos = [(0u8, "Precisa de você", "ordenado por impacto e tempo"), (1, "Em andamento", ""), (2, "Em dia", "")];
+    let corpo = html! {
+        div class="cab-op" {
+            div {
+                p class="migalha" {
+                    (p.info.org_nome) " · " (plural(resumos.len(), "fluxo", "fluxos")) " · agora são " (hora) " · "
+                    a href="/" { "Atualizar" }
+                    @if p.info.demo { span class="fic" { "Cenário simulado" } }
+                }
+                h1 { (titulo) "." }
+                p { "Fila por impacto e tempo. Primeiro o que está errado, depois o que ainda espera, por último o que está em dia." }
+            }
+        }
+        @if !resumos.is_empty() {
+            div class="contadores" role="list" aria-label="Fluxos por estado" {
+                @for (chave, classe, forma, nome) in contadores {
+                    @let n = contar(chave);
+                    @if n > 0 || chave == "ok" {
+                        div role="listitem" { b { (n) } (selo_estado(classe, forma, nome)) }
+                    }
+                }
+            }
+        }
+        section class="faixa-ag" aria-labelledby="h-ag" {
+            header {
+                h2 id="h-ag" { "Agentes agora" }
+                p { "1 de 5 oferecido hoje (piloto). Os demais ainda não foram ligados e nenhuma ação real é executada." }
+                a href="/agentes" { "Abrir agentes" }
+            }
+            div class="ag-grid" { @for a in AGENTES { (cartao_agente(a)) } }
+        }
+        h2 { "Fila de fluxos" }
+        div class="fila" {
+            div class="fila-cab" { span { "Estado" } span { "Fluxo · projeto" } span { "Esperado e observado" } span { "Pendente há" } span { "Ação" } }
+            @if resumos.is_empty() {
+                div class="vazio-estado" {
+                    b { "Nenhum fluxo recebido ainda" }
+                    p { "Assim que o primeiro evento chegar, o fluxo aparece aqui. Escolha uma das formas de conectar." }
+                    a class="botao sinal" href="/conectar" { "Conectar o primeiro fluxo" }
+                }
+            }
+            @for (g, nome, nota) in grupos {
+                @let doc: Vec<&Linha> = linhas.iter().filter(|l| l.grupo == g).collect();
+                @if !doc.is_empty() {
+                    div class="grupo-fila" { span { (nome) " · " (doc.len()) } span { (nota) } }
+                    @for l in doc {
+                        (linha_html(l, agora, alvo.as_deref() == Some(l.r.fluxo.slug.as_str())))
+                    }
+                }
+            }
+        }
+    };
+    pagina(Some(&p), "Operação", "/", corpo).into_response()
+}

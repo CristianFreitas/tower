@@ -783,6 +783,8 @@ pub struct SessaoInfo {
     pub papel: Papel,
     /// Todas as organizações do usuário (id, nome), para o seletor.
     pub orgs: Vec<(i64, String)>,
+    /// Organização de demonstração: o painel mostra o selo "Dados fictícios".
+    pub demo: bool,
 }
 
 /// Cria a sessão do usuário na organização e devolve o id opaco (128 bits de `gen_random_uuid`, duas vezes).
@@ -805,7 +807,7 @@ pub async fn criar_sessao(cli: &Client, usuario_id: i64, org: Org, validade_s: i
 pub async fn sessao_info(cli: &Client, id: &str) -> Res<Option<SessaoInfo>> {
     let Some(r) = cli
         .query_opt(
-            "SELECT s.usuario_id, u.email, s.org_id, o.nome, m.papel
+            "SELECT s.usuario_id, u.email, s.org_id, o.nome, m.papel, o.demo
              FROM sessoes s
              JOIN usuarios u ON u.id = s.usuario_id
              JOIN membros m ON m.usuario_id = s.usuario_id AND m.org_id = s.org_id
@@ -828,6 +830,7 @@ pub async fn sessao_info(cli: &Client, id: &str) -> Res<Option<SessaoInfo>> {
         org_nome: r.get(3),
         papel: Papel::de_texto(&papel).unwrap_or(Papel::Leitor),
         orgs,
+        demo: r.get(5),
     }))
 }
 
