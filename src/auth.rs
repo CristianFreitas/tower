@@ -40,6 +40,31 @@ pub fn iguais(a: &str, b: &str) -> bool {
     ha.ct_eq(&hb).into()
 }
 
+/// SHA-256 hexadecimal do token da API (só o hash fica no banco).
+pub fn hash_token(token: &str) -> String {
+    hex::encode(Sha256::digest(token.as_bytes()))
+}
+
+/// Hash argon2id da senha (salt aleatório, parâmetros padrão da crate).
+pub fn hash_senha(senha: &str) -> String {
+    use argon2::password_hash::{PasswordHasher, SaltString};
+    use rand_core::OsRng;
+    let sal = SaltString::generate(&mut OsRng);
+    argon2::Argon2::default().hash_password(senha.as_bytes(), &sal).expect("argon2").to_string()
+}
+
+/// Confere a senha contra o hash argon2 (hash malformado conta como senha errada).
+pub fn conferir_senha(hash: &str, senha: &str) -> bool {
+    use argon2::password_hash::{PasswordHash, PasswordVerifier};
+    PasswordHash::new(hash).is_ok_and(|h| argon2::Argon2::default().verify_password(senha.as_bytes(), &h).is_ok())
+}
+
+/// Hash de uma senha que ninguém conhece: gasta o mesmo tempo quando o e-mail não existe.
+pub fn hash_falso() -> &'static str {
+    static H: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    H.get_or_init(|| hash_senha("senha-que-ninguem-usa"))
+}
+
 /// Extrai o valor de um cookie do cabeçalho `Cookie`.
 pub fn ler_cookie(cabecalho: &str, nome: &str) -> Option<String> {
     cabecalho.split(';').find_map(|p| {

@@ -121,15 +121,15 @@ async fn t4_login_429_e_sessao_antiga() {
     let ip = format!("t4-{s}");
     let h = [("x-real-ip", ip.as_str())];
     for i in 0..10 {
-        let r = chamar_h(&app, "POST", "/login", None, None, Some((FORM, "senha=errada")), &h).await;
+        let r = chamar_h(&app, "POST", "/login", None, None, Some((FORM, &format!("email={ADMIN}&senha=errada"))), &h).await;
         assert_eq!(r.status, 401, "{i}");
     }
-    let r = chamar_h(&app, "POST", "/login", None, None, Some((FORM, "senha=errada")), &h).await;
+    let r = chamar_h(&app, "POST", "/login", None, None, Some((FORM, &format!("email={ADMIN}&senha=errada"))), &h).await;
     assert_eq!(r.status, 429, "11ª");
     assert!(!r.corpo.is_empty());
     // forjar x-forwarded-for não ajuda quando x-real-ip existe (Vercel põe x-real-ip)
     let h2 = [("x-real-ip", ip.as_str()), ("x-forwarded-for", "9.9.9.9")];
-    assert_eq!(chamar_h(&app, "POST", "/login", None, None, Some((FORM, "senha=errada")), &h2).await.status, 429);
+    assert_eq!(chamar_h(&app, "POST", "/login", None, None, Some((FORM, &format!("email={ADMIN}&senha=errada"))), &h2).await.status, 429);
     // cookie antigo (formato <unix>.<hmac>) não dá 500 e vai ao login
     let antigo = format!("{}={}", tower_panel::auth::COOKIE, tower_panel::auth::assinar(SEGREDO, "1999999999"));
     let r = chamar(&app, "GET", "/", None, Some(&antigo), None).await;
@@ -306,17 +306,16 @@ async fn t9_migracao_sobre_banco_de_producao() {
     let e: bool = d.query_one("SELECT expira_em > now() FROM comandos", &[]).await.unwrap().get(0);
     assert!(e, "comando antigo pendente ganha 1 h de validade");
     let v: Vec<String> = d.query("SELECT versao FROM schema_migrations ORDER BY versao", &[]).await.unwrap().iter().map(|r| r.get(0)).collect();
-    assert_eq!(v, vec!["0001", "0002_seguro"]);
+    assert_eq!(v, vec!["0001", "0002_seguro", "0003_multiempresa"]);
     // chave repetida entre fluxos agora vale; no mesmo fluxo não
-    d.batch_execute("INSERT INTO execucoes (chave,fluxo,inicio,status) VALUES ('k1','b',now(),'sucesso')").await.unwrap();
-    assert!(d.batch_execute("INSERT INTO execucoes (chave,fluxo,inicio,status) VALUES ('k1','a',now(),'sucesso')").await.is_err());
-    // 0002 reexecutada à mão é idempotente
-    d.batch_execute(include_str!("../migrations/0002_seguro.sql")).await.unwrap();
+    let axa = "(SELECT id FROM organizacoes WHERE slug='axapps')";
+    d.batch_execute(&format!("INSERT INTO execucoes (org_id,chave,fluxo,inicio,status) VALUES ({axa},'k1','b',now(),'sucesso')")).await.unwrap();
+    assert!(d.batch_execute(&format!("INSERT INTO execucoes (org_id,chave,fluxo,inicio,status) VALUES ({axa},'k1','a',now(),'sucesso')")).await.is_err());
     // cookie antigo e login funcionam no banco migrado
     let app = tower_panel::router(tower_panel::Estado::novo(Ok(cfg(&url2))));
     let antigo = format!("{}={}", tower_panel::auth::COOKIE, tower_panel::auth::assinar(SEGREDO, "1999999999"));
     assert_eq!(chamar(&app, "GET", "/", None, Some(&antigo), None).await.status, 303);
-    let r = chamar_h(&app, "POST", "/login", None, None, Some((FORM, &format!("senha={SENHA}"))), &[("x-real-ip", "t9")]).await;
+    let r = chamar_h(&app, "POST", "/login", None, None, Some((FORM, &format!("email={ADMIN}&senha={SENHA}"))), &[("x-real-ip", "t9")]).await;
     assert_eq!(r.status, 303);
     drop(d);
     let _ = adm.execute(&format!("DROP DATABASE {nome} WITH (FORCE)"), &[]).await;

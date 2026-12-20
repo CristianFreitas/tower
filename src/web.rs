@@ -1,14 +1,14 @@
 //! Roteador axum: guarda de autenticação, API do agente e telas HTML (maud).
 
 use crate::alertas::{self, Notificador, NotificadorLog};
-use crate::dados::{self, ErroIngest, Rodar};
-use crate::{agenda, auth, config::Config, db::Db, estilo::CSS, svg, tempo};
+use crate::dados::{self, ErroIngest, Org, Papel, Rodar};
+use crate::{agenda, auth, config::Config, db::{Bootstrap, Db}, estilo::CSS, svg, tempo};
 use axum::{
     Form, Router,
     handler::Handler,
     body::Bytes,
-    extract::{DefaultBodyLimit, Path, Query, Request, State, rejection::BytesRejection},
-    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
+    extract::{DefaultBodyLimit, FromRequestParts, Path, Query, Request, State, rejection::BytesRejection},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header, request::Parts},
     middleware::{self, Next},
     response::{IntoResponse, Redirect, Response},
     routing::{get, post},
@@ -36,8 +36,11 @@ impl Estado {
         Self::com_notificador(cfg, Arc::new(NotificadorLog))
     }
     pub fn com_notificador(cfg: Result<Config, String>, notificador: Arc<dyn Notificador>) -> Arc<Estado> {
-        let url = cfg.as_ref().map(|c| c.database_url.clone()).unwrap_or_default();
-        Arc::new(Estado { cfg, db: Db::new(&url), notificador })
+        let (url, boot) = match &cfg {
+            Ok(c) => (c.database_url.clone(), Some(Bootstrap { email: c.admin_email.clone(), senha: c.senha.clone(), token: c.token.clone() })),
+            Err(_) => (String::new(), None),
+        };
+        Arc::new(Estado { cfg, db: Db::com_bootstrap(&url, boot), notificador })
     }
     fn cfg(&self) -> &Config {
         self.cfg.as_ref().expect("guarda garante config")
@@ -51,6 +54,13 @@ pub fn router(estado: Arc<Estado>) -> Router {
         .route("/", get(inicio))
         .route("/login", get(login_form).post(login_enviar.layer(DefaultBodyLimit::max(LIMITE_LOGIN))))
         .route("/sair", post(sair))
+        .route("/org/trocar", post(trocar_org))
+        .route("/config/tokens", get(tokens_pagina).post(token_criar))
+        .route("/config/tokens/{id}/revogar", post(token_revogar))
+        .route("/config/membros", get(membros_pagina).post(membro_convidar))
+        .route("/config/membros/{id}/papel", post(membro_papel))
+        .route("/config/membros/{id}/remover", post(membro_remover))
+        .route("/auditoria", get(auditoria_pagina))
         .route("/fluxos/{slug}", get(fluxo_pagina))
         .route("/fluxos/{slug}/pausar", post(pausar))
         .route("/fluxos/{slug}/rodar", get(rodar_confirma).post(rodar))
@@ -108,10 +118,12 @@ fn mesma_origem(h: &HeaderMap) -> bool {
     if let Some(site) = texto("sec-fetch-site") {
         return site == "same-origin";
     }
-    let (Some(origem), Some(host)) = (texto("origin"), texto("host")) else {
+    let Some(origem) = texto("origin") else {
         return false;
     };
-    origem.split_once("://").is_some_and(|(_, autoridade)| autoridade.eq_ignore_ascii_case(host))
+    // Atrás do Vercel o `Host` pode ser o interno; o domínio público vem em `x-forwarded-host`.
+    let hosts = [texto("host"), texto("x-forwarded-host")];
+    origem.split_once("://").is_some_and(|(_, autoridade)| hosts.iter().flatten().any(|h| autoridade.eq_ignore_ascii_case(h.trim())))
 }
 
 /// IP do cliente para o limite de tentativas (o Vercel sobrescreve `x-forwarded-for`).
@@ -133,7 +145,84 @@ async fn guarda(State(st): S, req: Request, next: Next) -> Response {
     r
 }
 
-async fn guarda_interna(st: Arc<Estado>, req: Request, next: Next) -> Response {
+/// Escopo que a rota da API exige do token (`None`: qualquer token válido).
+fn escopo_da_rota(caminho: &str) -> Option<&'static str> {
+    match caminho {
+        "/api/ingest" => Some("ingest"),
+        "/api/agente/estado" => Some("leitura"),
+        c if c.starts_with("/api/agente/comandos/") => Some("comandos"),
+        _ => None,
+    }
+}
+
+/// Sessão do painel já resolvida pela guarda (usuário, organização ativa e papel).
+#[derive(Clone)]
+pub struct Painel {
+    sessao_id: String,
+    info: Arc<dados::SessaoInfo>,
+}
+
+impl Painel {
+    pub fn org(&self) -> Org {
+        self.info.org
+    }
+    fn usuario(&self) -> i64 {
+        self.info.usuario_id
+    }
+}
+
+/// Token da API já resolvido pela guarda (organização do token).
+#[derive(Clone)]
+pub struct Api {
+    token_id: i64,
+    org: Org,
+}
+
+impl FromRequestParts<Arc<Estado>> for Painel {
+    type Rejection = Response;
+    async fn from_request_parts(parts: &mut Parts, _: &Arc<Estado>) -> Result<Self, Response> {
+        parts.extensions.get::<Painel>().cloned().ok_or_else(|| Redirect::to("/login").into_response())
+    }
+}
+
+impl FromRequestParts<Arc<Estado>> for Api {
+    type Rejection = Response;
+    async fn from_request_parts(parts: &mut Parts, _: &Arc<Estado>) -> Result<Self, Response> {
+        parts.extensions.get::<Api>().cloned().ok_or_else(|| json_erro(StatusCode::UNAUTHORIZED, "token inválido"))
+    }
+}
+
+/// A organização vem sempre da sessão (painel) ou do token (API), nunca do pedido.
+impl FromRequestParts<Arc<Estado>> for Org {
+    type Rejection = Response;
+    async fn from_request_parts(parts: &mut Parts, _: &Arc<Estado>) -> Result<Self, Response> {
+        if let Some(p) = parts.extensions.get::<Painel>() {
+            return Ok(p.org());
+        }
+        parts.extensions.get::<Api>().map(|a| a.org).ok_or_else(|| json_erro(StatusCode::UNAUTHORIZED, "sem organização"))
+    }
+}
+
+fn negado() -> Response {
+    pagina_erro(StatusCode::FORBIDDEN, "Seu papel nesta organização não permite esta ação.")
+}
+
+macro_rules! exigir {
+    ($p:expr, $papel:expr) => {
+        if $p.info.papel < $papel {
+            return negado();
+        }
+    };
+}
+
+fn cookie_sessao_id(cfg: &Config, h: &HeaderMap) -> Option<String> {
+    h.get(header::COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| auth::ler_cookie(v, auth::COOKIE))
+        .and_then(|v| auth::verificar(&cfg.segredo, &v).map(str::to_string))
+}
+
+async fn guarda_interna(st: Arc<Estado>, mut req: Request, next: Next) -> Response {
     let cfg = match &st.cfg {
         Ok(c) => c,
         Err(m) => return texto(StatusCode::INTERNAL_SERVER_ERROR, &format!("Tower mal configurada: {m}")),
@@ -150,34 +239,48 @@ async fn guarda_interna(st: Arc<Estado>, req: Request, next: Next) -> Response {
             return json_erro(StatusCode::UNAUTHORIZED, "token inválido");
         }
     } else if caminho.starts_with("/api/") {
-        if !bearer.is_some_and(|t| auth::iguais(t, &cfg.token)) {
+        let Some(t) = bearer.filter(|t| !t.is_empty()) else {
             return json_erro(StatusCode::UNAUTHORIZED, "token inválido");
+        };
+        let cli = match st.db.client().await {
+            Ok(c) => c,
+            Err(m) => return json_erro_interno(&m),
+        };
+        // Revogado, vencido ou desconhecido: o mesmo 401.
+        let acesso = match dados::token_por_hash(&cli, &auth::hash_token(t)).await {
+            Ok(Some(a)) => a,
+            Ok(None) => return json_erro(StatusCode::UNAUTHORIZED, "token inválido"),
+            Err(m) => return json_erro_interno(&m),
+        };
+        if let Some(esc) = escopo_da_rota(&caminho)
+            && !acesso.escopos.iter().any(|e| e == esc)
+        {
+            return json_erro(StatusCode::FORBIDDEN, &format!("o token não tem o escopo {esc}"));
         }
+        drop(cli);
+        req.extensions_mut().insert(Api { token_id: acesso.id, org: acesso.org });
     } else {
         if caminho != "/login" && caminho != "/sair" {
-            let id = h
-                .get(header::COOKIE)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| auth::ler_cookie(v, auth::COOKIE))
-                .and_then(|v| auth::verificar(&cfg.segredo, &v).map(str::to_string));
-            let ok = match id {
-                None => false,
+            let info = match cookie_sessao_id(cfg, h) {
+                None => None,
                 Some(id) => {
                     let cli = match st.db.client().await {
                         Ok(c) => c,
                         Err(m) => return erro_banco(m),
                     };
-                    match dados::sessao_valida(&cli, &id).await {
-                        Ok(v) => v,
+                    match dados::sessao_info(&cli, &id).await {
+                        Ok(v) => v.map(|i| Painel { sessao_id: id, info: Arc::new(i) }),
                         Err(m) => return erro_banco(m),
                     }
                 }
             };
-            if !ok {
+            let Some(painel) = info else {
                 return Redirect::to("/login").into_response();
-            }
+            };
+            req.extensions_mut().insert(painel);
         }
         // Ações do painel (POST) só valem quando partem do próprio painel (CSRF).
+        let h = req.headers();
         if caminho != "/login" && !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS) && !mesma_origem(h) {
             return texto(StatusCode::FORBIDDEN, "origem não permitida");
         }
@@ -261,6 +364,9 @@ fn icone_nav(nome: &str) -> Markup {
     let formas = match nome {
         "geral" => r#"<rect x="3" y="3" width="7.5" height="7.5" rx="1.8"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.8"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.8"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.8"/>"#,
         "analises" => r#"<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>"#,
+        "chave" => r#"<circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M16 7l3 3M14 9l2 2"/>"#,
+        "pessoas" => r#"<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c0-3.6 2.9-6 6.5-6s6.5 2.4 6.5 6M16 4.8a3.5 3.5 0 010 6.4M18 14.4c2 .8 3.5 2.6 3.5 5.6"/>"#,
+        "lista" => r#"<path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/>"#,
         "comandos" => r#"<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M7.5 9.5l3 2.5-3 2.5M13 15h4"/>"#,
         _ => r#"<path d="M14 4h4a2 2 0 012 2v12a2 2 0 01-2 2h-4M10 16l-4-4 4-4M6 12h10"/>"#,
     };
@@ -286,7 +392,7 @@ fn cabeca(titulo: &str) -> Markup {
     }
 }
 
-fn pagina(titulo: &str, ativo: &str, corpo: Markup) -> Markup {
+fn pagina(ctx: Option<&Painel>, titulo: &str, ativo: &str, corpo: Markup) -> Markup {
     let item = |href: &str, icone: &str, nome: &str| {
         html! {
             @if ativo == href {
@@ -304,8 +410,26 @@ fn pagina(titulo: &str, ativo: &str, corpo: Markup) -> Markup {
                 a class="pular" href="#conteudo" { "Ir para o conteúdo" }
                 aside class="lateral" {
                     a class="marca" href="/" aria-label="Tower, visão geral" { span class="logo" { (PreEscaped(LOGO)) } "Tower" }
+                    @if let Some(c) = ctx {
+                        div class="orgbox" {
+                            b { (c.info.org_nome) }
+                            span class="mudo" { (c.info.email) " · " (c.info.papel.texto()) }
+                            @if c.info.orgs.len() > 1 {
+                                form method="post" action="/org/trocar" {
+                                    label class="so-leitor" for="org_id" { "Trocar de organização" }
+                                    select id="org_id" name="org_id" {
+                                        @for (id, nome) in &c.info.orgs { option value=(id) selected[*id == c.info.org.0] { (nome) } }
+                                    }
+                                    button type="submit" { "Trocar" }
+                                }
+                            }
+                        }
+                    }
                     nav aria-label="Principal" {
                         (item("/", "geral", "Visão geral")) (item("/analises", "analises", "Análises")) (item("/comandos", "comandos", "Comandos"))
+                        @if ctx.is_some_and(|c| c.info.papel == Papel::Dono) {
+                            (item("/config/tokens", "chave", "Tokens")) (item("/config/membros", "pessoas", "Membros")) (item("/auditoria", "lista", "Auditoria"))
+                        }
                     }
                     form class="sair" method="post" action="/sair" { button type="submit" { (icone_nav("sair")) "Sair" } }
                 }
@@ -333,7 +457,7 @@ fn pagina_erro(status: StatusCode, msg: &str) -> Response {
         div class="cab" { h1 { (status.as_u16()) } p { (msg) } }
         p { a class="botao" href="/" { "Voltar à visão geral" } }
     };
-    (status, pagina("Erro", "", corpo)).into_response()
+    (status, pagina(None, "Erro", "", corpo)).into_response()
 }
 
 /// Falha de banco ou conexão: a causa vai para o log; a tela mostra só o id de correlação.
@@ -368,6 +492,9 @@ macro_rules! tenta {
 
 #[derive(Deserialize)]
 struct LoginForm {
+    #[serde(default)]
+    email: String,
+    #[serde(default)]
     senha: String,
 }
 
@@ -380,11 +507,13 @@ fn tela_login(erro: Option<&str>) -> Markup {
                 main class="login" {
                     div class="painel" {
                         div class="marca" { span class="logo" { (PreEscaped(LOGO)) } "Tower" }
-                        p class="mudo" { "Painel das automações. Entre com a senha." }
+                        p class="mudo" { "Painel das automações. Entre com seu e-mail e sua senha." }
                         @if let Some(m) = erro { p class="aviso" role="alert" { (m) } }
                         form method="post" action="/login" {
+                            p { label for="email" { "E-mail" } }
+                            p { input type="email" id="email" name="email" autocomplete="username" autofocus required; }
                             p { label for="senha" { "Senha" } }
-                            p { input type="password" id="senha" name="senha" autocomplete="current-password" autofocus required; }
+                            p { input type="password" id="senha" name="senha" autocomplete="current-password" required; }
                             button class="primario" type="submit" { "Entrar" }
                         }
                     }
@@ -410,14 +539,32 @@ async fn login_enviar(State(st): S, headers: HeaderMap, Form(f): Form<LoginForm>
         }
         Err(m) => return erro_banco(m),
     }
-    if !auth::iguais(&f.senha, &cfg.senha) {
+    let email = dados::normalizar_email(&f.email);
+    let usuario = tenta!(dados::usuario_por_email(&cli, &email).await);
+    // Com e-mail desconhecido o argon2 roda do mesmo jeito: o tempo não revela quem tem conta.
+    let hash = usuario.as_ref().map(|u| u.senha_hash.clone()).unwrap_or_else(|| auth::hash_falso().to_string());
+    let senha = f.senha.clone();
+    let certa = tokio::task::spawn_blocking(move || auth::conferir_senha(&hash, &senha)).await.unwrap_or(false) && usuario.is_some();
+    let orgs = match &usuario {
+        Some(u) => tenta!(dados::orgs_do_usuario(&cli, u.id).await),
+        None => Vec::new(),
+    };
+    let (Some(u), true, false) = (&usuario, certa, orgs.is_empty()) else {
         tenta!(dados::registrar_falha_login(&cli, &ip).await);
+        // Falha de quem existe fica na auditoria de cada organização dele (e-mail desconhecido só conta no limite por IP).
+        if let Some(u) = &usuario {
+            for (org, _, _) in &orgs {
+                tenta!(dados::auditar(&cli, Org(*org), Some(u.id), None, "login_falho", &email, json!({ "ip": ip })).await);
+            }
+        }
         // Solta a conexão antes de dormir: o atraso não pode esgotar o pool.
         drop(cli);
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-        return (StatusCode::UNAUTHORIZED, tela_login(Some("Senha incorreta."))).into_response();
-    }
-    let id = tenta!(dados::criar_sessao(&cli, auth::VALIDADE_S).await);
+        return (StatusCode::UNAUTHORIZED, tela_login(Some("E-mail ou senha incorretos."))).into_response();
+    };
+    let org = Org(orgs[0].0);
+    let id = tenta!(dados::criar_sessao(&cli, u.id, org, auth::VALIDADE_S).await);
+    tenta!(dados::auditar(&cli, org, Some(u.id), None, "login_ok", &email, json!({ "ip": ip })).await);
     let valor = auth::assinar(&cfg.segredo, &id);
     let cookie = format!(
         "{}={valor}; Path=/; Max-Age={}; HttpOnly; SameSite=Lax{}",
@@ -433,13 +580,11 @@ async fn login_enviar(State(st): S, headers: HeaderMap, Form(f): Form<LoginForm>
 /// Revoga a sessão no banco e apaga o cookie.
 async fn sair(State(st): S, headers: HeaderMap) -> Response {
     let cfg = st.cfg();
-    let id = headers
-        .get(header::COOKIE)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| auth::ler_cookie(v, auth::COOKIE))
-        .and_then(|v| auth::verificar(&cfg.segredo, &v).map(str::to_string));
-    if let Some(id) = id {
+    if let Some(id) = cookie_sessao_id(cfg, &headers) {
         let cli = cli!(st);
+        if let Some(i) = tenta!(dados::sessao_info(&cli, &id).await) {
+            tenta!(dados::auditar(&cli, i.org, Some(i.usuario_id), None, "sair", &i.email, json!({})).await);
+        }
         tenta!(dados::revogar_sessao(&cli, &id).await);
     }
     let cookie = format!(
@@ -539,10 +684,10 @@ fn cartao(r: &dados::ResumoFluxo, agora: DateTime<Utc>) -> Markup {
     }
 }
 
-async fn inicio(State(st): S) -> Response {
+async fn inicio(State(st): S, p: Painel) -> Response {
     let cli = cli!(st);
-    let resumos = tenta!(dados::resumos(&cli).await);
-    let k = tenta!(dados::kpis(&cli).await);
+    let resumos = tenta!(dados::resumos(&cli, p.org()).await);
+    let k = tenta!(dados::kpis(&cli, p.org()).await);
     let agora = Utc::now();
     let n_atrasados = resumos.iter().filter(|r| atrasado(r, agora)).count();
     let n_longos = resumos.iter().filter(|r| r.rodando_alem_do_normal(agora)).count();
@@ -604,7 +749,7 @@ async fn inicio(State(st): S) -> Response {
             }
         }
     };
-    pagina("Visão geral", "/", corpo).into_response()
+    pagina(Some(&p), "Visão geral", "/", corpo).into_response()
 }
 
 // ---------- detalhe do fluxo ----------
@@ -625,17 +770,17 @@ fn texto_aviso(c: &str) -> Option<&'static str> {
     }
 }
 
-async fn fluxo_pagina(State(st): S, Path(slug): Path<String>, Query(q): Query<ConsultaFluxo>) -> Response {
+async fn fluxo_pagina(State(st): S, p: Painel, Path(slug): Path<String>, Query(q): Query<ConsultaFluxo>) -> Response {
     let cli = cli!(st);
-    let Some(f) = tenta!(dados::fluxo(&cli, &slug).await) else {
+    let Some(f) = tenta!(dados::fluxo(&cli, p.org(), &slug).await) else {
         return pagina_erro(StatusCode::NOT_FOUND, "Fluxo não encontrado.");
     };
     let pag = q.pagina.unwrap_or(1).clamp(1, dados::MAX_PAGINA);
-    let (execs, total) = tenta!(dados::execucoes_do_fluxo(&cli, &slug, pag).await);
-    let ult = tenta!(dados::ultimas_30(&cli, &slug).await);
-    let por_dia = tenta!(dados::por_dia(&cli, Some(&slug)).await);
-    let pendente = tenta!(dados::comando_pendente(&cli, &slug).await);
-    let num = tenta!(dados::numeros_30d(&cli, &slug).await);
+    let (execs, total) = tenta!(dados::execucoes_do_fluxo(&cli, p.org(), &slug, pag).await);
+    let ult = tenta!(dados::ultimas_30(&cli, p.org(), &slug).await);
+    let por_dia = tenta!(dados::por_dia(&cli, p.org(), Some(&slug)).await);
+    let pendente = tenta!(dados::comando_pendente(&cli, p.org(), &slug).await);
+    let num = tenta!(dados::numeros_30d(&cli, p.org(), &slug).await);
     let agora = Utc::now();
     let dias: Vec<(String, Option<f64>)> = dados::ultimos_30_dias(agora)
         .into_iter()
@@ -679,7 +824,7 @@ async fn fluxo_pagina(State(st): S, Path(slug): Path<String>, Query(q): Query<Co
                 @if !f.log_glob.is_empty() { dt { "Logs" } dd { code { (f.log_glob) } } }
                 @if f.ultimo_batimento.is_some() { dt { "Último batimento" } dd { (quando_opt(f.ultimo_batimento, agora)) } }
             }
-            div class="acoes" {
+            @if p.info.papel >= Papel::Operador { div class="acoes" {
                 form method="post" action=(format!("{base}/pausar")) {
                     input type="hidden" name="pausado" value=(if f.pausado { "false" } else { "true" });
                     button type="submit" { (if f.pausado { "Retomar" } else { "Pausar" }) }
@@ -689,7 +834,7 @@ async fn fluxo_pagina(State(st): S, Path(slug): Path<String>, Query(q): Query<Co
                 } @else {
                     a class="botao primario" href=(format!("{base}/rodar")) { "Rodar agora" }
                 }
-            }
+            } }
         }
         h2 style="margin:22px 0 10px" { "Últimos 30 dias" }
         div class="nums" {
@@ -747,13 +892,17 @@ async fn fluxo_pagina(State(st): S, Path(slug): Path<String>, Query(q): Query<Co
             }
         }
         h2 style="margin:22px 0 10px" { "Notas" }
-        form method="post" action=(format!("{base}/notas")) {
-            label for="notas" class="mudo" style="font-weight:400" { "Anotações suas sobre esta automação (não vão para o agente)." }
-            textarea id="notas" name="notas" { (f.notas) }
-            p { button type="submit" { "Salvar notas" } }
+        @if p.info.papel >= Papel::Operador {
+            form method="post" action=(format!("{base}/notas")) {
+                label for="notas" class="mudo" style="font-weight:400" { "Anotações suas sobre esta automação (não vão para o agente)." }
+                textarea id="notas" name="notas" { (f.notas) }
+                p { button type="submit" { "Salvar notas" } }
+            }
+        } @else {
+            p class="mudo" { "Anotações: " (if f.notas.is_empty() { "nenhuma" } else { &f.notas }) }
         }
     };
-    pagina(&f.nome, "", corpo).into_response()
+    pagina(Some(&p), &f.nome, "", corpo).into_response()
 }
 
 fn volta(slug: &str, aviso: &str) -> Response {
@@ -765,21 +914,24 @@ struct PausaForm {
     pausado: bool,
 }
 
-async fn pausar(State(st): S, Path(slug): Path<String>, Form(f): Form<PausaForm>) -> Response {
+async fn pausar(State(st): S, p: Painel, Path(slug): Path<String>, Form(f): Form<PausaForm>) -> Response {
+    exigir!(p, Papel::Operador);
     let cli = cli!(st);
-    if !tenta!(dados::definir_pausa(&cli, &slug, f.pausado).await) {
+    if !tenta!(dados::definir_pausa(&cli, p.org(), &slug, f.pausado).await) {
         return pagina_erro(StatusCode::NOT_FOUND, "Fluxo não encontrado.");
     }
+    tenta!(dados::auditar(&cli, p.org(), Some(p.usuario()), None, if f.pausado { "pausar" } else { "retomar" }, &slug, json!({})).await);
     volta(&slug, "pausa")
 }
 
 /// Página de confirmação antes do POST que enfileira o comando.
-async fn rodar_confirma(State(st): S, Path(slug): Path<String>) -> Response {
+async fn rodar_confirma(State(st): S, p: Painel, Path(slug): Path<String>) -> Response {
+    exigir!(p, Papel::Operador);
     let cli = cli!(st);
-    let Some(f) = tenta!(dados::fluxo(&cli, &slug).await) else {
+    let Some(f) = tenta!(dados::fluxo(&cli, p.org(), &slug).await) else {
         return pagina_erro(StatusCode::NOT_FOUND, "Fluxo não encontrado.");
     };
-    let pendente = tenta!(dados::comando_pendente(&cli, &slug).await);
+    let pendente = tenta!(dados::comando_pendente(&cli, p.org(), &slug).await);
     let base = format!("/fluxos/{}", url_seg(&f.slug));
     let corpo = html! {
         a class="voltar" href=(base.clone()) { "← " (f.nome) }
@@ -795,13 +947,17 @@ async fn rodar_confirma(State(st): S, Path(slug): Path<String>) -> Response {
             }
         }
     };
-    pagina(&format!("Rodar {}", f.nome), "", corpo).into_response()
+    pagina(Some(&p), &format!("Rodar {}", f.nome), "", corpo).into_response()
 }
 
-async fn rodar(State(st): S, Path(slug): Path<String>) -> Response {
+async fn rodar(State(st): S, p: Painel, Path(slug): Path<String>) -> Response {
+    exigir!(p, Papel::Operador);
     let cli = cli!(st);
-    match tenta!(dados::rodar_agora(&cli, &slug).await) {
-        Rodar::Criado => volta(&slug, "rodar_ok"),
+    match tenta!(dados::rodar_agora(&cli, p.org(), &slug).await) {
+        Rodar::Criado => {
+            tenta!(dados::auditar(&cli, p.org(), Some(p.usuario()), None, "rodar", &slug, json!({})).await);
+            volta(&slug, "rodar_ok")
+        }
         Rodar::JaPendente => volta(&slug, "rodar_ja"),
         Rodar::SemFluxo => pagina_erro(StatusCode::NOT_FOUND, "Fluxo não encontrado."),
     }
@@ -812,11 +968,13 @@ struct NotasForm {
     notas: String,
 }
 
-async fn notas(State(st): S, Path(slug): Path<String>, Form(f): Form<NotasForm>) -> Response {
+async fn notas(State(st): S, p: Painel, Path(slug): Path<String>, Form(f): Form<NotasForm>) -> Response {
+    exigir!(p, Papel::Operador);
     let cli = cli!(st);
-    if !tenta!(dados::salvar_notas(&cli, &slug, &f.notas).await) {
+    if !tenta!(dados::salvar_notas(&cli, p.org(), &slug, &f.notas).await) {
         return pagina_erro(StatusCode::NOT_FOUND, "Fluxo não encontrado.");
     }
+    tenta!(dados::auditar(&cli, p.org(), Some(p.usuario()), None, "nota", &slug, json!({ "tamanho": f.notas.chars().count() })).await);
     volta(&slug, "notas")
 }
 
@@ -831,9 +989,9 @@ pub fn linha_com_erro(l: &str) -> bool {
     l.match_indices("EXIT=").any(|(i, _)| l[i + 5..].chars().next().is_some_and(|c| ('1'..='9').contains(&c)))
 }
 
-async fn execucao_pagina(State(st): S, Path(id): Path<i64>) -> Response {
+async fn execucao_pagina(State(st): S, p: Painel, Path(id): Path<i64>) -> Response {
     let cli = cli!(st);
-    let Some(x) = tenta!(dados::execucao(&cli, id).await) else {
+    let Some(x) = tenta!(dados::execucao(&cli, p.org(), id).await) else {
         return pagina_erro(StatusCode::NOT_FOUND, "Execução não encontrada.");
     };
     let agora = Utc::now();
@@ -873,7 +1031,7 @@ async fn execucao_pagina(State(st): S, Path(id): Path<i64>) -> Response {
             }
         }
     };
-    pagina(&format!("Execução {}", x.id), "", corpo).into_response()
+    pagina(Some(&p), &format!("Execução {}", x.id), "", corpo).into_response()
 }
 
 // ---------- análises ----------
@@ -898,13 +1056,13 @@ fn barras_html(itens: &[(String, f64, String)], max: f64, rotulo: &str) -> Marku
     }
 }
 
-async fn analises(State(st): S) -> Response {
+async fn analises(State(st): S, p: Painel) -> Response {
     let cli = cli!(st);
-    let projetos = tenta!(dados::taxa_por_projeto(&cli).await);
-    let ranking = tenta!(dados::ranking_falhas(&cli).await);
-    let por_dia = tenta!(dados::por_dia(&cli, None).await);
-    let medias = tenta!(dados::duracao_media(&cli).await);
-    let calor = tenta!(dados::calor_falhas(&cli).await);
+    let projetos = tenta!(dados::taxa_por_projeto(&cli, p.org()).await);
+    let ranking = tenta!(dados::ranking_falhas(&cli, p.org()).await);
+    let por_dia = tenta!(dados::por_dia(&cli, p.org(), None).await);
+    let medias = tenta!(dados::duracao_media(&cli, p.org()).await);
+    let calor = tenta!(dados::calor_falhas(&cli, p.org()).await);
     let taxa: Vec<(String, f64)> = projetos
         .iter()
         .filter(|p| p.sucesso + p.falha > 0)
@@ -947,7 +1105,7 @@ async fn analises(State(st): S) -> Response {
             (grafico(svg::mapa_calor(&calor)))
         }
     };
-    pagina("Análises", "/analises", corpo).into_response()
+    pagina(Some(&p), "Análises", "/analises", corpo).into_response()
 }
 
 // ---------- comandos ----------
@@ -956,9 +1114,9 @@ fn rotulo_acao(a: &str) -> &str {
     if a == "rodar_agora" { "Rodar agora" } else { a }
 }
 
-async fn comandos_pagina(State(st): S) -> Response {
+async fn comandos_pagina(State(st): S, p: Painel) -> Response {
     let cli = cli!(st);
-    let cs = tenta!(dados::comandos(&cli).await);
+    let cs = tenta!(dados::comandos(&cli, p.org()).await);
     let agora = Utc::now();
     let corpo = html! {
         div class="cab" { h1 { "Comandos" } p { "Pedidos feitos pelo painel (como \"Rodar agora\") e o que o agente local fez com cada um. Os últimos 200." } }
@@ -982,7 +1140,283 @@ async fn comandos_pagina(State(st): S) -> Response {
             }
         }
     };
-    pagina("Comandos", "/comandos", corpo).into_response()
+    pagina(Some(&p), "Comandos", "/comandos", corpo).into_response()
+}
+
+// ---------- organização: troca, tokens, membros, auditoria ----------
+
+#[derive(Deserialize)]
+struct TrocaOrg {
+    org_id: i64,
+}
+
+async fn trocar_org(State(st): S, p: Painel, Form(f): Form<TrocaOrg>) -> Response {
+    let cli = cli!(st);
+    if !tenta!(dados::trocar_org_sessao(&cli, &p.sessao_id, p.usuario(), f.org_id).await) {
+        return negado();
+    }
+    Redirect::to("/").into_response()
+}
+
+/// Respostas que mostram um segredo uma única vez não podem ficar em cache.
+fn sem_cache(r: Response) -> Response {
+    let mut r = r;
+    r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    r
+}
+
+async fn tokens_pagina(State(st): S, p: Painel) -> Response {
+    exigir!(p, Papel::Dono);
+    let cli = cli!(st);
+    visao_tokens(&p, &cli, None).await
+}
+
+async fn visao_tokens(p: &Painel, cli: &tokio_postgres::Client, novo: Option<(&str, &str)>) -> Response {
+    let ts = tenta!(dados::tokens(cli, p.org()).await);
+    let agora = Utc::now();
+    let corpo = html! {
+        div class="cab" { h1 { "Tokens" } p { "Chaves que o agente local usa para falar com o Tower. Cada token vale só para esta organização e para os escopos marcados." } }
+        @if let Some((nome, valor)) = novo {
+            div class="painel" role="status" {
+                h2 { "Token criado: " (nome) }
+                p class="aviso" { "Copie agora. Este valor não será mostrado de novo." }
+                p { code { (valor) } }
+            }
+        }
+        div class="painel" {
+            h2 { "Novo token" }
+            form method="post" action="/config/tokens" {
+                p { label for="nome" { "Nome" } }
+                p { input type="text" id="nome" name="nome" maxlength="80" required; }
+                fieldset {
+                    legend { "Escopos" }
+                    p { label { input type="checkbox" name="ingest" value="1" checked; " ingest (enviar execuções)" } }
+                    p { label { input type="checkbox" name="leitura" value="1" checked; " leitura (ler o estado do agente)" } }
+                    p { label { input type="checkbox" name="comandos" value="1" checked; " comandos (confirmar comandos)" } }
+                }
+                p { label for="dias" { "Validade em dias (vazio: não vence)" } }
+                p { input type="number" id="dias" name="dias" min="1" max="3650"; }
+                button class="primario" type="submit" { "Criar token" }
+            }
+        }
+        div class="painel tab" {
+            table class="tabela" {
+                thead { tr { th { "Nome" } th { "Escopos" } th { "Criado" } th { "Último uso" } th { "Estado" } th { "" } } }
+                tbody {
+                    @for t in &ts {
+                        tr {
+                            td data-r="Nome" { (t.nome) }
+                            td data-r="Escopos" { (t.escopos.join(", ")) }
+                            td data-r="Criado" { (quando(t.criado_em, agora)) }
+                            td data-r="Último uso" { (quando_opt(t.ultimo_uso, agora)) }
+                            td data-r="Estado" {
+                                @if t.revogado_em.is_some() { "Revogado" }
+                                @else if t.expira_em.is_some_and(|e| e <= agora) { "Vencido" }
+                                @else { "Ativo" @if let Some(e) = t.expira_em { " (vence " (tempo::curto(e)) ")" } }
+                            }
+                            td data-r="" {
+                                @if t.revogado_em.is_none() {
+                                    form method="post" action=(format!("/config/tokens/{}/revogar", t.id)) { button type="submit" { "Revogar" } }
+                                }
+                            }
+                        }
+                    }
+                    @if ts.is_empty() { tr { td colspan="6" data-r="" class="mudo" { "Nenhum token." } } }
+                }
+            }
+        }
+    };
+    sem_cache(pagina(Some(p), "Tokens", "/config/tokens", corpo).into_response())
+}
+
+#[derive(Deserialize)]
+struct TokenForm {
+    nome: String,
+    #[serde(default)]
+    ingest: Option<String>,
+    #[serde(default)]
+    leitura: Option<String>,
+    #[serde(default)]
+    comandos: Option<String>,
+    #[serde(default)]
+    dias: String,
+}
+
+async fn token_criar(State(st): S, p: Painel, Form(f): Form<TokenForm>) -> Response {
+    exigir!(p, Papel::Dono);
+    let cli = cli!(st);
+    let nome = f.nome.trim().to_string();
+    let escopos: Vec<String> =
+        [("ingest", &f.ingest), ("leitura", &f.leitura), ("comandos", &f.comandos)].iter().filter(|(_, v)| v.is_some()).map(|(n, _)| n.to_string()).collect();
+    if nome.is_empty() || nome.chars().count() > 80 || escopos.is_empty() {
+        return pagina_erro(StatusCode::BAD_REQUEST, "Informe um nome (até 80 caracteres) e ao menos um escopo.");
+    }
+    let dias = match f.dias.trim() {
+        "" => None,
+        d => match d.parse::<i64>() {
+            Ok(n) if (1..=3650).contains(&n) => Some(n),
+            _ => return pagina_erro(StatusCode::BAD_REQUEST, "Validade inválida (1 a 3650 dias)."),
+        },
+    };
+    let (id, valor) = tenta!(dados::criar_token(&cli, p.org(), &nome, &escopos, dias).await);
+    tenta!(dados::auditar(&cli, p.org(), Some(p.usuario()), None, "token_criar", &format!("#{id} {nome}"), json!({ "escopos": escopos, "dias": dias })).await);
+    visao_tokens(&p, &cli, Some((&nome, &valor))).await
+}
+
+async fn token_revogar(State(st): S, p: Painel, Path(id): Path<i64>) -> Response {
+    exigir!(p, Papel::Dono);
+    let cli = cli!(st);
+    if tenta!(dados::revogar_token(&cli, p.org(), id).await) {
+        tenta!(dados::auditar(&cli, p.org(), Some(p.usuario()), None, "token_revogar", &format!("#{id}"), json!({})).await);
+    }
+    Redirect::to("/config/tokens").into_response()
+}
+
+async fn membros_pagina(State(st): S, p: Painel) -> Response {
+    exigir!(p, Papel::Dono);
+    let cli = cli!(st);
+    visao_membros(&p, &cli, None, None).await
+}
+
+async fn visao_membros(p: &Painel, cli: &tokio_postgres::Client, aviso: Option<String>, novo: Option<(&str, &str)>) -> Response {
+    let ms = tenta!(dados::membros(cli, p.org()).await);
+    let opcoes = |atual: Option<Papel>| {
+        html! { @for x in [Papel::Leitor, Papel::Operador, Papel::Dono] { option value=(x.texto()) selected[atual == Some(x)] { (x.texto()) } } }
+    };
+    let corpo = html! {
+        div class="cab" { h1 { "Membros" } p { "Quem acessa esta organização e com qual papel. Leitor só vê; operador pausa, roda e anota; dono também gerencia tokens e membros." } }
+        @if let Some(a) = &aviso { p class="aviso" role="alert" { (a) } }
+        @if let Some((email, senha)) = novo {
+            div class="painel" role="status" {
+                h2 { "Convite criado: " (email) }
+                p class="aviso" { "Senha inicial (mostrada uma única vez, passe por um canal seguro):" }
+                p { code { (senha) } }
+            }
+        }
+        div class="painel" {
+            h2 { "Convidar por e-mail" }
+            form method="post" action="/config/membros" {
+                p { label for="email" { "E-mail" } }
+                p { input type="email" id="email" name="email" required; }
+                p { label for="papel" { "Papel" } }
+                p { select id="papel" name="papel" { (opcoes(Some(Papel::Leitor))) } }
+                button class="primario" type="submit" { "Convidar" }
+            }
+        }
+        div class="painel tab" {
+            table class="tabela" {
+                thead { tr { th { "E-mail" } th { "Papel" } th { "" } } }
+                tbody {
+                    @for m in &ms {
+                        tr {
+                            td data-r="E-mail" { (m.email) }
+                            td data-r="Papel" {
+                                form method="post" action=(format!("/config/membros/{}/papel", m.usuario_id)) {
+                                    select name="papel" aria-label=(format!("Papel de {}", m.email)) { (opcoes(Some(m.papel))) }
+                                    " " button type="submit" { "Mudar" }
+                                }
+                            }
+                            td data-r="" { form method="post" action=(format!("/config/membros/{}/remover", m.usuario_id)) { button type="submit" { "Remover" } } }
+                        }
+                    }
+                }
+            }
+        }
+    };
+    sem_cache(pagina(Some(p), "Membros", "/config/membros", corpo).into_response())
+}
+
+#[derive(Deserialize)]
+struct ConviteForm {
+    email: String,
+    papel: String,
+}
+
+async fn membro_convidar(State(st): S, p: Painel, Form(f): Form<ConviteForm>) -> Response {
+    exigir!(p, Papel::Dono);
+    let mut cli = cli!(st);
+    let email = dados::normalizar_email(&f.email);
+    let Some(papel) = Papel::de_texto(&f.papel) else {
+        return visao_membros(&p, &cli, Some("Papel inválido.".into()), None).await;
+    };
+    if !dados::email_valido(&email) {
+        return visao_membros(&p, &cli, Some("E-mail inválido.".into()), None).await;
+    }
+    let (convite, uid) = tenta!(dados::convidar(&mut cli, p.org(), &email, papel, auth::hash_senha).await);
+    if matches!(convite, dados::Convite::JaMembro) {
+        return visao_membros(&p, &cli, Some(format!("{email} já é membro desta organização.")), None).await;
+    }
+    tenta!(dados::auditar(&cli, p.org(), Some(p.usuario()), None, "membro_convidar", &email, json!({ "papel": papel.texto(), "usuario_id": uid })).await);
+    match convite {
+        dados::Convite::Novo(senha) => visao_membros(&p, &cli, None, Some((&email, &senha))).await,
+        _ => visao_membros(&p, &cli, Some(format!("{email} já tinha conta e entrou na organização com a senha que já usa.")), None).await,
+    }
+}
+
+#[derive(Deserialize)]
+struct PapelForm {
+    papel: String,
+}
+
+fn texto_mudanca(m: &dados::MudancaMembro) -> Option<&'static str> {
+    match m {
+        dados::MudancaMembro::Feito => None,
+        dados::MudancaMembro::NaoEncontrado => Some("Membro não encontrado."),
+        dados::MudancaMembro::UltimoDono => Some("A organização precisa de ao menos um dono."),
+    }
+}
+
+async fn membro_papel(State(st): S, p: Painel, Path(uid): Path<i64>, Form(f): Form<PapelForm>) -> Response {
+    exigir!(p, Papel::Dono);
+    let cli = cli!(st);
+    let Some(papel) = Papel::de_texto(&f.papel) else {
+        return visao_membros(&p, &cli, Some("Papel inválido.".into()), None).await;
+    };
+    let r = tenta!(dados::mudar_papel(&cli, p.org(), uid, papel).await);
+    if let Some(m) = texto_mudanca(&r) {
+        return visao_membros(&p, &cli, Some(m.into()), None).await;
+    }
+    tenta!(dados::auditar(&cli, p.org(), Some(p.usuario()), None, "membro_papel", &format!("usuário #{uid}"), json!({ "papel": papel.texto() })).await);
+    Redirect::to("/config/membros").into_response()
+}
+
+async fn membro_remover(State(st): S, p: Painel, Path(uid): Path<i64>) -> Response {
+    exigir!(p, Papel::Dono);
+    let cli = cli!(st);
+    let r = tenta!(dados::remover_membro(&cli, p.org(), uid).await);
+    if let Some(m) = texto_mudanca(&r) {
+        return visao_membros(&p, &cli, Some(m.into()), None).await;
+    }
+    tenta!(dados::auditar(&cli, p.org(), Some(p.usuario()), None, "membro_remover", &format!("usuário #{uid}"), json!({})).await);
+    Redirect::to("/config/membros").into_response()
+}
+
+async fn auditoria_pagina(State(st): S, p: Painel) -> Response {
+    exigir!(p, Papel::Dono);
+    let cli = cli!(st);
+    let linhas = tenta!(dados::auditoria(&cli, p.org()).await);
+    let agora = Utc::now();
+    let corpo = html! {
+        div class="cab" { h1 { "Auditoria" } p { "As últimas 200 ações desta organização: logins, pausas, execuções pedidas, notas, tokens e membros." } }
+        div class="painel tab" {
+            table class="tabela" {
+                thead { tr { th { "Quando" } th { "Quem" } th { "Ação" } th { "Alvo" } th { "Detalhe" } } }
+                tbody {
+                    @for l in &linhas {
+                        tr {
+                            td data-r="Quando" { (quando(l.em, agora)) " " span class="mudo" { "(" (tempo::curto(l.em)) ")" } }
+                            td data-r="Quem" { (l.quem) }
+                            td data-r="Ação" { (l.acao) }
+                            td data-r="Alvo" { (l.alvo) }
+                            td data-r="Detalhe" { @if l.detalhe.as_object().is_some_and(|o| o.is_empty()) { "-" } @else { code { (l.detalhe.to_string()) } } }
+                        }
+                    }
+                    @if linhas.is_empty() { tr { td colspan="5" data-r="" class="mudo" { "Nada registrado ainda." } } }
+                }
+            }
+        }
+    };
+    pagina(Some(&p), "Auditoria", "/auditoria", corpo).into_response()
 }
 
 // ---------- API do agente ----------
@@ -998,12 +1432,12 @@ fn corpo_ou_erro(c: Result<Bytes, BytesRejection>) -> Result<Bytes, Box<Response
     })
 }
 
-async fn api_ingest(State(st): S, corpo: Result<Bytes, BytesRejection>) -> Response {
+async fn api_ingest(State(st): S, org: Org, corpo: Result<Bytes, BytesRejection>) -> Response {
     let corpo = match corpo_ou_erro(corpo) {
         Ok(c) => c,
         Err(r) => return *r,
     };
-    let p: dados::Ingest = match serde_json::from_slice(&corpo) {
+    let ing: dados::Ingest = match serde_json::from_slice(&corpo) {
         Ok(p) => p,
         Err(e) => return json_erro(StatusCode::BAD_REQUEST, &format!("JSON inválido: {e}")),
     };
@@ -1011,7 +1445,7 @@ async fn api_ingest(State(st): S, corpo: Result<Bytes, BytesRejection>) -> Respo
         Ok(c) => c,
         Err(m) => return json_erro_interno(&m),
     };
-    match dados::ingerir(&mut cli, &p).await {
+    match dados::ingerir(&mut cli, org, &ing).await {
         Ok(r) => axum::Json(json!({ "fluxos": r.fluxos, "execucoes": r.execucoes, "batimentos": r.batimentos, "ignoradas": r.ignoradas }))
             .into_response(),
         Err(ErroIngest::Invalido(m)) => json_erro(StatusCode::BAD_REQUEST, &m),
@@ -1019,12 +1453,12 @@ async fn api_ingest(State(st): S, corpo: Result<Bytes, BytesRejection>) -> Respo
     }
 }
 
-async fn api_estado(State(st): S) -> Response {
+async fn api_estado(State(st): S, org: Org) -> Response {
     let cli = match st.db.client().await {
         Ok(c) => c,
         Err(m) => return json_erro_interno(&m),
     };
-    match dados::estado_agente(&cli).await {
+    match dados::estado_agente(&cli, org).await {
         Ok((pausados, comandos)) => {
             let cs: Vec<_> = comandos
                 .iter()
@@ -1043,7 +1477,7 @@ struct Confirmacao {
     detalhe: String,
 }
 
-async fn api_confirmar(State(st): S, Path(id): Path<i64>, corpo: Result<Bytes, BytesRejection>) -> Response {
+async fn api_confirmar(State(st): S, api: Api, Path(id): Path<i64>, corpo: Result<Bytes, BytesRejection>) -> Response {
     let corpo = match corpo_ou_erro(corpo) {
         Ok(c) => c,
         Err(r) => return *r,
@@ -1056,8 +1490,14 @@ async fn api_confirmar(State(st): S, Path(id): Path<i64>, corpo: Result<Bytes, B
         Ok(c) => c,
         Err(m) => return json_erro_interno(&m),
     };
-    match dados::confirmar(&cli, id, c.ok, &c.detalhe).await {
-        Ok(true) => axum::Json(json!({ "id": id })).into_response(),
+    match dados::confirmar(&cli, api.org, id, c.ok, &c.detalhe).await {
+        Ok(true) => {
+            let det = json!({ "ok": c.ok, "detalhe": c.detalhe.chars().take(200).collect::<String>() });
+            if let Err(m) = dados::auditar(&cli, api.org, None, Some(api.token_id), "comando_confirmado", &id.to_string(), det).await {
+                return json_erro_interno(&m);
+            }
+            axum::Json(json!({ "id": id })).into_response()
+        }
         Ok(false) => json_erro(StatusCode::NOT_FOUND, "comando inexistente"),
         Err(m) => json_erro_interno(&m),
     }

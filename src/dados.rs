@@ -8,6 +8,10 @@ use tokio_postgres::{Client, Row};
 
 pub type Res<T> = Result<T, String>;
 
+/// Organização (id) em que toda consulta de dados acontece. Nenhuma função daqui roda sem ela.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Org(pub i64);
+
 fn e<E: std::error::Error>(err: E) -> String {
     crate::db::cadeia(&err)
 }
@@ -150,10 +154,30 @@ fn dedup<T>(v: Vec<T>, chave: impl Fn(&T) -> String) -> Vec<T> {
     r
 }
 
-pub async fn ingerir(cli: &mut Client, p: &Ingest) -> Result<ResultadoIngest, ErroIngest> {
+/// Dedup das execuções do lote por (fluxo, chave): vale a última, mas um "rodando" nunca rebaixa um estado final do mesmo lote.
+fn dedup_execs<'a>(v: Vec<&'a ExecIn>) -> Vec<&'a ExecIn> {
+    let mut ordem: Vec<String> = Vec::new();
+    let mut mapa: HashMap<String, &'a ExecIn> = HashMap::new();
+    for x in v {
+        let k = format!("{}\u{1}{}", limpa(&x.fluxo), limpa(&x.chave));
+        match mapa.get(&k) {
+            Some(atual) if x.status == "rodando" && atual.status != "rodando" => {}
+            Some(_) => {
+                mapa.insert(k, x);
+            }
+            None => {
+                ordem.push(k.clone());
+                mapa.insert(k, x);
+            }
+        }
+    }
+    ordem.into_iter().filter_map(|k| mapa.remove(&k)).collect()
+}
+
+pub async fn ingerir(cli: &mut Client, org: Org, p: &Ingest) -> Result<ResultadoIngest, ErroIngest> {
     validar(p, Utc::now()).map_err(ErroIngest::Invalido)?;
     let fluxos = dedup(p.fluxos.iter().filter(|f| !limpa(&f.slug).is_empty()).collect::<Vec<_>>(), |f| limpa(&f.slug));
-    let execs = dedup(p.execucoes.iter().filter(|x| !limpa(&x.chave).is_empty()).collect::<Vec<_>>(), |x| format!("{}\u{1}{}", limpa(&x.fluxo), limpa(&x.chave)));
+    let execs = dedup_execs(p.execucoes.iter().filter(|x| !limpa(&x.chave).is_empty()).collect::<Vec<_>>());
     let b = |err: tokio_postgres::Error| ErroIngest::Banco(crate::db::cadeia(&err));
     let tx = cli.transaction().await.map_err(b)?;
 
@@ -163,14 +187,14 @@ pub async fn ingerir(cli: &mut Client, p: &Ingest) -> Result<ResultadoIngest, Er
         let desc: Vec<Option<String>> =
             fluxos.iter().map(|f| f.descricao.as_deref().map(limpa).filter(|d| !d.trim().is_empty())).collect();
         tx.execute(
-            "INSERT INTO fluxos (slug, nome, projeto, agenda, comando, log_glob, descricao)
-             SELECT t.slug, t.nome, t.projeto, t.agenda, t.comando, t.log_glob, COALESCE(t.descricao, '')
+            "INSERT INTO fluxos (org_id, slug, nome, projeto, agenda, comando, log_glob, descricao)
+             SELECT $8::bigint, t.slug, t.nome, t.projeto, t.agenda, t.comando, t.log_glob, COALESCE(t.descricao, '')
              FROM UNNEST($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[])
                   AS t(slug, nome, projeto, agenda, comando, log_glob, descricao)
-             ON CONFLICT (slug) DO UPDATE SET nome=EXCLUDED.nome, projeto=EXCLUDED.projeto, agenda=EXCLUDED.agenda,
+             ON CONFLICT (org_id, slug) DO UPDATE SET nome=EXCLUDED.nome, projeto=EXCLUDED.projeto, agenda=EXCLUDED.agenda,
                comando=EXCLUDED.comando, log_glob=EXCLUDED.log_glob,
                descricao=COALESCE(NULLIF(EXCLUDED.descricao, ''), fluxos.descricao), atualizado_em=now()",
-            &[&col(|f| &f.slug), &col(|f| &f.nome), &col(|f| &f.projeto), &col(|f| &f.agenda), &col(|f| &f.comando), &col(|f| &f.log_glob), &desc],
+            &[&col(|f| &f.slug), &col(|f| &f.nome), &col(|f| &f.projeto), &col(|f| &f.agenda), &col(|f| &f.comando), &col(|f| &f.log_glob), &desc, &org.0],
         )
         .await
         .map_err(b)?;
@@ -187,16 +211,16 @@ pub async fn ingerir(cli: &mut Client, p: &Ingest) -> Result<ResultadoIngest, Er
         // O JOIN com fluxos descarta execuções de fluxo desconhecido sem derrubar o lote.
         gravadas = tx
             .execute(
-                "INSERT INTO execucoes (chave, fluxo, inicio, fim, status, codigo_saida, log_final, arquivo)
-                 SELECT t.chave, t.fluxo, t.inicio, t.fim, t.status, t.codigo, t.log, t.arq
+                "INSERT INTO execucoes (org_id, chave, fluxo, inicio, fim, status, codigo_saida, log_final, arquivo)
+                 SELECT $9::bigint, t.chave, t.fluxo, t.inicio, t.fim, t.status, t.codigo, t.log, t.arq
                  FROM UNNEST($1::text[], $2::text[], $3::timestamptz[], $4::timestamptz[], $5::text[], $6::int4[], $7::text[], $8::text[])
                       AS t(chave, fluxo, inicio, fim, status, codigo, log, arq)
-                 JOIN fluxos f ON f.slug = t.fluxo
-                 ON CONFLICT (fluxo, chave) DO UPDATE SET inicio=EXCLUDED.inicio, fim=EXCLUDED.fim, status=EXCLUDED.status,
+                 JOIN fluxos f ON f.org_id = $9::bigint AND f.slug = t.fluxo
+                 ON CONFLICT (org_id, fluxo, chave) DO UPDATE SET inicio=EXCLUDED.inicio, fim=EXCLUDED.fim, status=EXCLUDED.status,
                    codigo_saida=EXCLUDED.codigo_saida, log_final=EXCLUDED.log_final, arquivo=EXCLUDED.arquivo
                  WHERE execucoes.fluxo = EXCLUDED.fluxo
                    AND NOT (EXCLUDED.status = 'rodando' AND execucoes.status <> 'rodando')",
-                &[&col(|x| &x.chave), &col(|x| &x.fluxo), &inicio, &fim, &col(|x| &x.status), &codigo, &logs, &col(|x| &x.arquivo)],
+                &[&col(|x| &x.chave), &col(|x| &x.fluxo), &inicio, &fim, &col(|x| &x.status), &codigo, &logs, &col(|x| &x.arquivo), &org.0],
             )
             .await
             .map_err(b)? as usize;
@@ -210,8 +234,8 @@ pub async fn ingerir(cli: &mut Client, p: &Ingest) -> Result<ResultadoIngest, Er
             .execute(
                 "UPDATE fluxos SET ultimo_batimento = GREATEST(COALESCE(ultimo_batimento, t.v), t.v)
                  FROM (SELECT fluxo, max(v) AS v FROM UNNEST($1::text[], $2::timestamptz[]) AS u(fluxo, v) GROUP BY fluxo) t
-                 WHERE fluxos.slug = t.fluxo",
-                &[&f, &v],
+                 WHERE fluxos.org_id = $3 AND fluxos.slug = t.fluxo",
+                &[&f, &v, &org.0],
             )
             .await
             .map_err(b)? as usize;
@@ -230,16 +254,16 @@ pub struct ComandoAgente {
     pub expira_em: DateTime<Utc>,
 }
 
-pub async fn estado_agente(cli: &Client) -> Res<(Vec<String>, Vec<ComandoAgente>)> {
+pub async fn estado_agente(cli: &Client, org: Org) -> Res<(Vec<String>, Vec<ComandoAgente>)> {
     let pausados = cli
-        .query("SELECT slug FROM fluxos WHERE pausado ORDER BY slug", &[])
+        .query("SELECT slug FROM fluxos WHERE org_id=$1 AND pausado ORDER BY slug", &[&org.0])
         .await
         .map_err(e)?
         .iter()
         .map(|r| r.get::<_, String>(0))
         .collect();
     let comandos = cli
-        .query("SELECT id, fluxo, acao, criado_em, expira_em FROM comandos WHERE entregue_em IS NULL AND expira_em > now() ORDER BY id", &[])
+        .query("SELECT id, fluxo, acao, criado_em, expira_em FROM comandos WHERE org_id=$1 AND entregue_em IS NULL AND expira_em > now() ORDER BY id", &[&org.0])
         .await
         .map_err(e)?
         .iter()
@@ -249,29 +273,29 @@ pub async fn estado_agente(cli: &Client) -> Res<(Vec<String>, Vec<ComandoAgente>
 }
 
 /// Marca entregue (só se ainda pendente; reconfirmar não altera). `false` se o id não existe.
-pub async fn confirmar(cli: &Client, id: i64, ok: bool, detalhe: &str) -> Res<bool> {
+pub async fn confirmar(cli: &Client, org: Org, id: i64, ok: bool, detalhe: &str) -> Res<bool> {
     let detalhe = limpa(detalhe);
     let n = cli
         .execute(
-            "UPDATE comandos SET entregue_em=now(), ok=$2, detalhe=$3 WHERE id=$1 AND entregue_em IS NULL",
-            &[&id, &ok, &detalhe],
+            "UPDATE comandos SET entregue_em=now(), ok=$2, detalhe=$3 WHERE id=$1 AND org_id=$4 AND entregue_em IS NULL",
+            &[&id, &ok, &detalhe, &org.0],
         )
         .await
         .map_err(e)?;
     if n > 0 {
         return Ok(true);
     }
-    Ok(cli.query_opt("SELECT 1 FROM comandos WHERE id=$1", &[&id]).await.map_err(e)?.is_some())
+    Ok(cli.query_opt("SELECT 1 FROM comandos WHERE id=$1 AND org_id=$2", &[&id, &org.0]).await.map_err(e)?.is_some())
 }
 
 // ---------- painel: ações ----------
 
-pub async fn definir_pausa(cli: &Client, slug: &str, pausado: bool) -> Res<bool> {
-    Ok(cli.execute("UPDATE fluxos SET pausado=$2, atualizado_em=now() WHERE slug=$1", &[&slug, &pausado]).await.map_err(e)? > 0)
+pub async fn definir_pausa(cli: &Client, org: Org, slug: &str, pausado: bool) -> Res<bool> {
+    Ok(cli.execute("UPDATE fluxos SET pausado=$2, atualizado_em=now() WHERE org_id=$3 AND slug=$1", &[&slug, &pausado, &org.0]).await.map_err(e)? > 0)
 }
 
-pub async fn salvar_notas(cli: &Client, slug: &str, notas: &str) -> Res<bool> {
-    Ok(cli.execute("UPDATE fluxos SET notas=$2, atualizado_em=now() WHERE slug=$1", &[&slug, &notas]).await.map_err(e)? > 0)
+pub async fn salvar_notas(cli: &Client, org: Org, slug: &str, notas: &str) -> Res<bool> {
+    Ok(cli.execute("UPDATE fluxos SET notas=$2, atualizado_em=now() WHERE org_id=$3 AND slug=$1", &[&slug, &notas, &org.0]).await.map_err(e)? > 0)
 }
 
 pub enum Rodar {
@@ -280,26 +304,26 @@ pub enum Rodar {
     SemFluxo,
 }
 
-pub async fn rodar_agora(cli: &Client, slug: &str) -> Res<Rodar> {
-    if cli.query_opt("SELECT 1 FROM fluxos WHERE slug=$1", &[&slug]).await.map_err(e)?.is_none() {
+pub async fn rodar_agora(cli: &Client, org: Org, slug: &str) -> Res<Rodar> {
+    if cli.query_opt("SELECT 1 FROM fluxos WHERE org_id=$1 AND slug=$2", &[&org.0, &slug]).await.map_err(e)?.is_none() {
         return Ok(Rodar::SemFluxo);
     }
     // Pedido vencido e nunca entregue não pode travar um novo (o índice único cobre só os pendentes).
-    expirar_comandos(cli, Some(slug)).await?;
+    expirar_comandos(cli, org, Some(slug)).await?;
     // O índice único parcial (um pendente por fluxo e ação) torna a recusa atômica.
     let n = cli
-        .execute("INSERT INTO comandos (fluxo, acao) VALUES ($1, 'rodar_agora') ON CONFLICT DO NOTHING", &[&slug])
+        .execute("INSERT INTO comandos (org_id, fluxo, acao) VALUES ($2, $1, 'rodar_agora') ON CONFLICT DO NOTHING", &[&slug, &org.0])
         .await
         .map_err(e)?;
     Ok(if n > 0 { Rodar::Criado } else { Rodar::JaPendente })
 }
 
 /// Encerra como "expirado" os comandos pendentes vencidos (de um fluxo, ou de todos).
-pub async fn expirar_comandos(cli: &Client, slug: Option<&str>) -> Res<u64> {
+pub async fn expirar_comandos(cli: &Client, org: Org, slug: Option<&str>) -> Res<u64> {
     cli.execute(
         "UPDATE comandos SET entregue_em=now(), ok=false, detalhe='expirado sem ser entregue'
-         WHERE entregue_em IS NULL AND expira_em <= now() AND ($1::text IS NULL OR fluxo=$1)",
-        &[&slug],
+         WHERE org_id=$2 AND entregue_em IS NULL AND expira_em <= now() AND ($1::text IS NULL OR fluxo=$1)",
+        &[&slug, &org.0],
     )
     .await
     .map_err(e)
@@ -337,8 +361,8 @@ fn fluxo_de(r: &Row) -> Fluxo {
     }
 }
 
-pub async fn fluxo(cli: &Client, slug: &str) -> Res<Option<Fluxo>> {
-    Ok(cli.query_opt("SELECT slug, nome, descricao, projeto, agenda, comando, log_glob, pausado, notas, ultimo_batimento, criado_em FROM fluxos WHERE slug=$1", &[&slug]).await.map_err(e)?.as_ref().map(fluxo_de))
+pub async fn fluxo(cli: &Client, org: Org, slug: &str) -> Res<Option<Fluxo>> {
+    Ok(cli.query_opt("SELECT slug, nome, descricao, projeto, agenda, comando, log_glob, pausado, notas, ultimo_batimento, criado_em FROM fluxos WHERE org_id=$2 AND slug=$1", &[&slug, &org.0]).await.map_err(e)?.as_ref().map(fluxo_de))
 }
 
 pub struct ResumoFluxo {
@@ -372,15 +396,16 @@ impl ResumoFluxo {
     }
 }
 
-pub async fn resumos(cli: &Client) -> Res<Vec<ResumoFluxo>> {
+pub async fn resumos(cli: &Client, org: Org) -> Res<Vec<ResumoFluxo>> {
     let rs = cli
         .query(
             "SELECT f.slug, f.nome, f.descricao, f.projeto, f.agenda, f.comando, f.log_glob, f.pausado, f.notas, f.ultimo_batimento, f.criado_em, u.id AS ultimo_id, u.status AS ultimo_status, u.inicio AS ultimo_inicio,
                     EXTRACT(EPOCH FROM (u.fim - u.inicio))::float8 AS ultima_duracao
              FROM fluxos f
-             LEFT JOIN LATERAL (SELECT x.id, x.status, x.inicio, x.fim FROM execucoes x WHERE x.fluxo=f.slug ORDER BY inicio DESC LIMIT 1) u ON true
+             LEFT JOIN LATERAL (SELECT x.id, x.status, x.inicio, x.fim FROM execucoes x WHERE x.org_id=f.org_id AND x.fluxo=f.slug ORDER BY inicio DESC LIMIT 1) u ON true
+             WHERE f.org_id=$1
              ORDER BY f.projeto, f.slug",
-            &[],
+            &[&org.0],
         )
         .await
         .map_err(e)?;
@@ -389,9 +414,10 @@ pub async fn resumos(cli: &Client) -> Res<Vec<ResumoFluxo>> {
         .query(
             "SELECT f.slug, u.status, u.id
              FROM fluxos f
-             CROSS JOIN LATERAL (SELECT x.id, x.status, x.inicio FROM execucoes x WHERE x.fluxo = f.slug ORDER BY x.inicio DESC LIMIT 14) u
+             CROSS JOIN LATERAL (SELECT x.id, x.status, x.inicio FROM execucoes x WHERE x.org_id = f.org_id AND x.fluxo = f.slug ORDER BY x.inicio DESC LIMIT 14) u
+             WHERE f.org_id = $1
              ORDER BY f.slug, u.inicio",
-            &[],
+            &[&org.0],
         )
         .await
         .map_err(e)?;
@@ -402,9 +428,9 @@ pub async fn resumos(cli: &Client) -> Res<Vec<ResumoFluxo>> {
     let p90s: HashMap<String, f64> = cli
         .query(
             "SELECT fluxo, percentile_cont(0.9) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (fim - inicio)))::float8
-             FROM execucoes WHERE fim IS NOT NULL AND status IN ('sucesso','falha') AND inicio > now() - interval '30 days'
+             FROM execucoes WHERE org_id=$1 AND fim IS NOT NULL AND status IN ('sucesso','falha') AND inicio > now() - interval '30 days'
              GROUP BY fluxo",
-            &[],
+            &[&org.0],
         )
         .await
         .map_err(e)?
@@ -435,15 +461,15 @@ pub struct Kpis {
     pub taxa_7d: Option<f64>,
 }
 
-pub async fn kpis(cli: &Client) -> Res<Kpis> {
+pub async fn kpis(cli: &Client, org: Org) -> Res<Kpis> {
     let r = cli
         .query_one(
             "SELECT count(*) FILTER (WHERE inicio > now() - interval '24 hours'),
                     count(*) FILTER (WHERE inicio > now() - interval '24 hours' AND status='falha'),
                     count(*) FILTER (WHERE inicio > now() - interval '7 days' AND status='sucesso'),
                     count(*) FILTER (WHERE inicio > now() - interval '7 days' AND status IN ('sucesso','falha'))
-             FROM execucoes",
-            &[],
+             FROM execucoes WHERE org_id=$1",
+            &[&org.0],
         )
         .await
         .map_err(e)?;
@@ -468,7 +494,7 @@ impl Numeros30d {
     }
 }
 
-pub async fn numeros_30d(cli: &Client, slug: &str) -> Res<Numeros30d> {
+pub async fn numeros_30d(cli: &Client, org: Org, slug: &str) -> Res<Numeros30d> {
     let r = cli
         .query_one(
             "SELECT count(*) FILTER (WHERE status='sucesso'), count(*) FILTER (WHERE status='falha'),
@@ -476,13 +502,13 @@ pub async fn numeros_30d(cli: &Client, slug: &str) -> Res<Numeros30d> {
                       FILTER (WHERE fim IS NOT NULL AND status IN ('sucesso','falha')))::float8,
                     (percentile_cont(0.9) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (fim - inicio)))
                       FILTER (WHERE fim IS NOT NULL AND status IN ('sucesso','falha')))::float8
-             FROM execucoes WHERE fluxo=$1 AND inicio > now() - interval '30 days'",
-            &[&slug],
+             FROM execucoes WHERE org_id=$2 AND fluxo=$1 AND inicio > now() - interval '30 days'",
+            &[&slug, &org.0],
         )
         .await
         .map_err(e)?;
     let falha = cli
-        .query_opt("SELECT id, inicio FROM execucoes WHERE fluxo=$1 AND status='falha' ORDER BY inicio DESC LIMIT 1", &[&slug])
+        .query_opt("SELECT id, inicio FROM execucoes WHERE org_id=$2 AND fluxo=$1 AND status='falha' ORDER BY inicio DESC LIMIT 1", &[&slug, &org.0])
         .await
         .map_err(e)?
         .map(|r| (r.get(0), r.get(1)));
@@ -516,25 +542,25 @@ pub const POR_PAGINA: i64 = 50;
 pub const MAX_PAGINA: i64 = 100_000;
 
 /// Execuções do fluxo, mais recentes primeiro; devolve também o total.
-pub async fn execucoes_do_fluxo(cli: &Client, slug: &str, pagina: i64) -> Res<(Vec<ExecLinha>, i64)> {
+pub async fn execucoes_do_fluxo(cli: &Client, org: Org, slug: &str, pagina: i64) -> Res<(Vec<ExecLinha>, i64)> {
     let off = (pagina.clamp(1, MAX_PAGINA) - 1).saturating_mul(POR_PAGINA);
     let rs = cli
         .query(
-            &format!("SELECT {COLS_LINHA} FROM execucoes WHERE fluxo=$1 ORDER BY inicio DESC LIMIT $2 OFFSET $3"),
-            &[&slug, &POR_PAGINA, &off],
+            &format!("SELECT {COLS_LINHA} FROM execucoes WHERE org_id=$4 AND fluxo=$1 ORDER BY inicio DESC LIMIT $2 OFFSET $3"),
+            &[&slug, &POR_PAGINA, &off, &org.0],
         )
         .await
         .map_err(e)?;
-    let total: i64 = cli.query_one("SELECT count(*) FROM execucoes WHERE fluxo=$1", &[&slug]).await.map_err(e)?.get(0);
+    let total: i64 = cli.query_one("SELECT count(*) FROM execucoes WHERE org_id=$2 AND fluxo=$1", &[&slug, &org.0]).await.map_err(e)?.get(0);
     Ok((rs.iter().map(exec_linha).collect(), total))
 }
 
 /// Últimas 30 execuções em ordem cronológica (para o gráfico de duração).
-pub async fn ultimas_30(cli: &Client, slug: &str) -> Res<Vec<ExecLinha>> {
+pub async fn ultimas_30(cli: &Client, org: Org, slug: &str) -> Res<Vec<ExecLinha>> {
     let mut v: Vec<ExecLinha> = cli
         .query(
-            &format!("SELECT {COLS_LINHA} FROM execucoes WHERE fluxo=$1 ORDER BY inicio DESC LIMIT 30"),
-            &[&slug],
+            &format!("SELECT {COLS_LINHA} FROM execucoes WHERE org_id=$2 AND fluxo=$1 ORDER BY inicio DESC LIMIT 30"),
+            &[&slug, &org.0],
         )
         .await
         .map_err(e)?
@@ -559,13 +585,13 @@ pub struct ExecDetalhe {
     pub arquivo: String,
 }
 
-pub async fn execucao(cli: &Client, id: i64) -> Res<Option<ExecDetalhe>> {
+pub async fn execucao(cli: &Client, org: Org, id: i64) -> Res<Option<ExecDetalhe>> {
     Ok(cli
         .query_opt(
             "SELECT x.id, x.chave, x.fluxo, f.nome AS fluxo_nome, x.inicio, x.fim, x.status, x.codigo_saida,
                     EXTRACT(EPOCH FROM (x.fim - x.inicio))::float8 AS duracao, x.log_final, x.arquivo
-             FROM execucoes x JOIN fluxos f ON f.slug=x.fluxo WHERE x.id=$1",
-            &[&id],
+             FROM execucoes x JOIN fluxos f ON f.org_id=x.org_id AND f.slug=x.fluxo WHERE x.id=$1 AND x.org_id=$2",
+            &[&id, &org.0],
         )
         .await
         .map_err(e)?
@@ -595,9 +621,9 @@ pub struct ComandoLinha {
     pub criado_por: String,
 }
 
-pub async fn comandos(cli: &Client) -> Res<Vec<ComandoLinha>> {
+pub async fn comandos(cli: &Client, org: Org) -> Res<Vec<ComandoLinha>> {
     Ok(cli
-        .query("SELECT id, fluxo, acao, criado_em, entregue_em, ok, detalhe, criado_por FROM comandos ORDER BY id DESC LIMIT 200", &[])
+        .query("SELECT id, fluxo, acao, criado_em, entregue_em, ok, detalhe, criado_por FROM comandos WHERE org_id=$1 ORDER BY id DESC LIMIT 200", &[&org.0])
         .await
         .map_err(e)?
         .iter()
@@ -614,9 +640,9 @@ pub async fn comandos(cli: &Client) -> Res<Vec<ComandoLinha>> {
         .collect())
 }
 
-pub async fn comando_pendente(cli: &Client, slug: &str) -> Res<bool> {
+pub async fn comando_pendente(cli: &Client, org: Org, slug: &str) -> Res<bool> {
     Ok(cli
-        .query_opt("SELECT 1 FROM comandos WHERE fluxo=$1 AND acao='rodar_agora' AND entregue_em IS NULL AND expira_em > now()", &[&slug])
+        .query_opt("SELECT 1 FROM comandos WHERE org_id=$2 AND fluxo=$1 AND acao='rodar_agora' AND entregue_em IS NULL AND expira_em > now()", &[&slug, &org.0])
         .await
         .map_err(e)?
         .is_some())
@@ -633,15 +659,15 @@ pub fn ultimos_30_dias(agora: DateTime<Utc>) -> Vec<NaiveDate> {
 const DIA_SP: &str = "(inicio AT TIME ZONE 'America/Sao_Paulo')::date";
 
 /// Contagens por dia e status; `slug` opcional restringe a um fluxo.
-pub async fn por_dia(cli: &Client, slug: Option<&str>) -> Res<HashMap<(NaiveDate, String), i64>> {
+pub async fn por_dia(cli: &Client, org: Org, slug: Option<&str>) -> Res<HashMap<(NaiveDate, String), i64>> {
     let rs = cli
         .query(
             &format!(
                 "SELECT {DIA_SP} AS dia, status, count(*) FROM execucoes
-                 WHERE inicio > now() - interval '31 days' AND ($1::text IS NULL OR fluxo=$1)
+                 WHERE org_id=$2 AND inicio > now() - interval '31 days' AND ($1::text IS NULL OR fluxo=$1)
                  GROUP BY 1, 2"
             ),
-            &[&slug],
+            &[&slug, &org.0],
         )
         .await
         .map_err(e)?;
@@ -654,13 +680,13 @@ pub struct TaxaProjeto {
     pub falha: i64,
 }
 
-pub async fn taxa_por_projeto(cli: &Client) -> Res<Vec<TaxaProjeto>> {
+pub async fn taxa_por_projeto(cli: &Client, org: Org) -> Res<Vec<TaxaProjeto>> {
     Ok(cli
         .query(
             "SELECT f.projeto, count(*) FILTER (WHERE x.status='sucesso'), count(*) FILTER (WHERE x.status='falha')
-             FROM execucoes x JOIN fluxos f ON f.slug=x.fluxo
-             WHERE x.inicio > now() - interval '30 days' GROUP BY f.projeto ORDER BY f.projeto",
-            &[],
+             FROM execucoes x JOIN fluxos f ON f.org_id=x.org_id AND f.slug=x.fluxo
+             WHERE x.org_id=$1 AND x.inicio > now() - interval '30 days' GROUP BY f.projeto ORDER BY f.projeto",
+            &[&org.0],
         )
         .await
         .map_err(e)?
@@ -669,13 +695,13 @@ pub async fn taxa_por_projeto(cli: &Client) -> Res<Vec<TaxaProjeto>> {
         .collect())
 }
 
-pub async fn ranking_falhas(cli: &Client) -> Res<Vec<(String, i64)>> {
+pub async fn ranking_falhas(cli: &Client, org: Org) -> Res<Vec<(String, i64)>> {
     Ok(cli
         .query(
-            "SELECT COALESCE(f.nome, e.fluxo), count(*) AS n FROM execucoes e LEFT JOIN fluxos f ON f.slug = e.fluxo
-             WHERE e.status='falha' AND e.inicio > now() - interval '30 days'
+            "SELECT COALESCE(f.nome, e.fluxo), count(*) AS n FROM execucoes e LEFT JOIN fluxos f ON f.org_id = e.org_id AND f.slug = e.fluxo
+             WHERE e.org_id=$1 AND e.status='falha' AND e.inicio > now() - interval '30 days'
              GROUP BY e.fluxo, f.nome ORDER BY n DESC, e.fluxo LIMIT 15",
-            &[],
+            &[&org.0],
         )
         .await
         .map_err(e)?
@@ -684,13 +710,13 @@ pub async fn ranking_falhas(cli: &Client) -> Res<Vec<(String, i64)>> {
         .collect())
 }
 
-pub async fn duracao_media(cli: &Client) -> Res<Vec<(String, f64)>> {
+pub async fn duracao_media(cli: &Client, org: Org) -> Res<Vec<(String, f64)>> {
     Ok(cli
         .query(
             "SELECT COALESCE(f.nome, e.fluxo), avg(EXTRACT(EPOCH FROM (e.fim - e.inicio)))::float8 AS media
-             FROM execucoes e LEFT JOIN fluxos f ON f.slug = e.fluxo
-             WHERE e.fim IS NOT NULL AND e.inicio > now() - interval '30 days' GROUP BY e.fluxo, f.nome ORDER BY media DESC LIMIT 20",
-            &[],
+             FROM execucoes e LEFT JOIN fluxos f ON f.org_id = e.org_id AND f.slug = e.fluxo
+             WHERE e.org_id=$1 AND e.fim IS NOT NULL AND e.inicio > now() - interval '30 days' GROUP BY e.fluxo, f.nome ORDER BY media DESC LIMIT 20",
+            &[&org.0],
         )
         .await
         .map_err(e)?
@@ -700,13 +726,13 @@ pub async fn duracao_media(cli: &Client) -> Res<Vec<(String, f64)>> {
 }
 
 /// Falhas por dia da semana (0 = domingo) e hora em São Paulo, 30 dias.
-pub async fn calor_falhas(cli: &Client) -> Res<[[i64; 24]; 7]> {
+pub async fn calor_falhas(cli: &Client, org: Org) -> Res<[[i64; 24]; 7]> {
     let rs = cli
         .query(
             "SELECT EXTRACT(DOW FROM inicio AT TIME ZONE 'America/Sao_Paulo')::int,
                     EXTRACT(HOUR FROM inicio AT TIME ZONE 'America/Sao_Paulo')::int, count(*)
-             FROM execucoes WHERE status='falha' AND inicio > now() - interval '30 days' GROUP BY 1, 2",
-            &[],
+             FROM execucoes WHERE org_id=$1 AND status='falha' AND inicio > now() - interval '30 days' GROUP BY 1, 2",
+            &[&org.0],
         )
         .await
         .map_err(e)?;
@@ -722,14 +748,51 @@ pub async fn calor_falhas(cli: &Client) -> Res<[[i64; 24]; 7]> {
 
 // ---------- sessões e tentativas de login ----------
 
-/// Cria a sessão e devolve o id opaco (128 bits de `gen_random_uuid`, duas vezes).
-pub async fn criar_sessao(cli: &Client, validade_s: i64) -> Res<String> {
+/// Papel do membro numa organização (ordem: cada um pode tudo o que o anterior pode).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Papel {
+    Leitor,
+    Operador,
+    Dono,
+}
+
+impl Papel {
+    pub fn de_texto(t: &str) -> Option<Papel> {
+        match t {
+            "leitor" => Some(Papel::Leitor),
+            "operador" => Some(Papel::Operador),
+            "dono" => Some(Papel::Dono),
+            _ => None,
+        }
+    }
+    pub fn texto(self) -> &'static str {
+        match self {
+            Papel::Leitor => "leitor",
+            Papel::Operador => "operador",
+            Papel::Dono => "dono",
+        }
+    }
+}
+
+/// Quem está logado no painel, na organização ativa da sessão.
+pub struct SessaoInfo {
+    pub usuario_id: i64,
+    pub email: String,
+    pub org: Org,
+    pub org_nome: String,
+    pub papel: Papel,
+    /// Todas as organizações do usuário (id, nome), para o seletor.
+    pub orgs: Vec<(i64, String)>,
+}
+
+/// Cria a sessão do usuário na organização e devolve o id opaco (128 bits de `gen_random_uuid`, duas vezes).
+pub async fn criar_sessao(cli: &Client, usuario_id: i64, org: Org, validade_s: i64) -> Res<String> {
     let r = cli
         .query_one(
-            "INSERT INTO sessoes (id, expira_em)
-             VALUES (replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', ''), now() + make_interval(secs => $1))
+            "INSERT INTO sessoes (id, expira_em, usuario_id, org_id)
+             VALUES (replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', ''), now() + make_interval(secs => $1), $2, $3)
              RETURNING id",
-            &[&(validade_s as f64)],
+            &[&(validade_s as f64), &usuario_id, &org.0],
         )
         .await
         .map_err(e)?;
@@ -738,13 +801,61 @@ pub async fn criar_sessao(cli: &Client, validade_s: i64) -> Res<String> {
     Ok(r.get(0))
 }
 
-/// Sessão existente, não revogada e não vencida.
-pub async fn sessao_valida(cli: &Client, id: &str) -> Res<bool> {
-    Ok(cli
-        .query_opt("SELECT 1 FROM sessoes WHERE id=$1 AND revogada_em IS NULL AND expira_em > now()", &[&id])
+/// Sessão existente, não revogada, não vencida e cujo usuário ainda é membro da organização ativa.
+pub async fn sessao_info(cli: &Client, id: &str) -> Res<Option<SessaoInfo>> {
+    let Some(r) = cli
+        .query_opt(
+            "SELECT s.usuario_id, u.email, s.org_id, o.nome, m.papel
+             FROM sessoes s
+             JOIN usuarios u ON u.id = s.usuario_id
+             JOIN membros m ON m.usuario_id = s.usuario_id AND m.org_id = s.org_id
+             JOIN organizacoes o ON o.id = s.org_id
+             WHERE s.id=$1 AND s.revogada_em IS NULL AND s.expira_em > now()",
+            &[&id],
+        )
         .await
         .map_err(e)?
-        .is_some())
+    else {
+        return Ok(None);
+    };
+    let usuario_id: i64 = r.get(0);
+    let papel: String = r.get(4);
+    let orgs = orgs_do_usuario(cli, usuario_id).await?.into_iter().map(|(i, n, _)| (i, n)).collect();
+    Ok(Some(SessaoInfo {
+        usuario_id,
+        email: r.get(1),
+        org: Org(r.get(2)),
+        org_nome: r.get(3),
+        papel: Papel::de_texto(&papel).unwrap_or(Papel::Leitor),
+        orgs,
+    }))
+}
+
+/// Organizações do usuário (id, nome, papel), pela ordem de id.
+pub async fn orgs_do_usuario(cli: &Client, usuario_id: i64) -> Res<Vec<(i64, String, Papel)>> {
+    Ok(cli
+        .query(
+            "SELECT o.id, o.nome, m.papel FROM membros m JOIN organizacoes o ON o.id = m.org_id WHERE m.usuario_id=$1 ORDER BY o.id",
+            &[&usuario_id],
+        )
+        .await
+        .map_err(e)?
+        .iter()
+        .map(|r| (r.get(0), r.get(1), Papel::de_texto(&r.get::<_, String>(2)).unwrap_or(Papel::Leitor)))
+        .collect())
+}
+
+/// Troca a organização ativa da sessão; `false` se o usuário não é membro dela.
+pub async fn trocar_org_sessao(cli: &Client, sessao_id: &str, usuario_id: i64, org_id: i64) -> Res<bool> {
+    Ok(cli
+        .execute(
+            "UPDATE sessoes SET org_id=$3 WHERE id=$1 AND usuario_id=$2 AND revogada_em IS NULL
+               AND EXISTS (SELECT 1 FROM membros WHERE usuario_id=$2 AND org_id=$3)",
+            &[&sessao_id, &usuario_id, &org_id],
+        )
+        .await
+        .map_err(e)?
+        > 0)
 }
 
 pub async fn revogar_sessao(cli: &Client, id: &str) -> Res<()> {
@@ -777,8 +888,334 @@ pub async fn registrar_falha_login(cli: &Client, ip: &str) -> Res<()> {
 // ---------- retenção ----------
 
 /// Apaga execuções com mais de `dias` dias (por `inicio`). Devolve quantas.
-pub async fn apagar_execucoes_antigas(cli: &Client, dias: i64) -> Res<u64> {
-    cli.execute("DELETE FROM execucoes WHERE inicio < now() - make_interval(days => $1)", &[&(dias.clamp(1, 36_500) as i32)])
+pub async fn apagar_execucoes_antigas(cli: &Client, org: Org, dias: i64) -> Res<u64> {
+    cli.execute("DELETE FROM execucoes WHERE org_id=$2 AND inicio < now() - make_interval(days => $1)", &[&(dias.clamp(1, 36_500) as i32), &org.0])
         .await
         .map_err(e)
+}
+
+// ---------- usuários, membros e organizações ----------
+
+pub struct Usuario {
+    pub id: i64,
+    pub senha_hash: String,
+}
+
+pub async fn usuario_por_email(cli: &Client, email: &str) -> Res<Option<Usuario>> {
+    Ok(cli
+        .query_opt("SELECT id, senha_hash FROM usuarios WHERE email=$1", &[&email])
+        .await
+        .map_err(e)?
+        .map(|r| Usuario { id: r.get(0), senha_hash: r.get(1) }))
+}
+
+/// E-mail aceitável: sem espaço, com um `@` no meio, até 254 caracteres.
+pub fn email_valido(s: &str) -> bool {
+    let Some((l, d)) = s.split_once('@') else { return false };
+    s.len() <= 254 && !l.is_empty() && d.contains('.') && !d.starts_with('.') && !d.ends_with('.') && !d.contains('@') && !s.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+pub fn normalizar_email(s: &str) -> String {
+    s.trim().to_lowercase()
+}
+
+/// Texto aleatório de `n` caracteres hexadecimais (a partir de `gen_random_uuid`).
+pub async fn aleatorio_hex(cli: &impl tokio_postgres::GenericClient, n: usize) -> Res<String> {
+    let r = cli.query_one("SELECT replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', '')", &[]).await.map_err(e)?;
+    Ok(r.get::<_, String>(0).chars().take(n.min(64)).collect())
+}
+
+pub struct Membro {
+    pub usuario_id: i64,
+    pub email: String,
+    pub papel: Papel,
+}
+
+pub async fn membros(cli: &Client, org: Org) -> Res<Vec<Membro>> {
+    Ok(cli
+        .query(
+            "SELECT m.usuario_id, u.email, m.papel FROM membros m JOIN usuarios u ON u.id = m.usuario_id WHERE m.org_id=$1 ORDER BY u.email",
+            &[&org.0],
+        )
+        .await
+        .map_err(e)?
+        .iter()
+        .map(|r| Membro { usuario_id: r.get(0), email: r.get(1), papel: Papel::de_texto(&r.get::<_, String>(2)).unwrap_or(Papel::Leitor) })
+        .collect())
+}
+
+pub enum Convite {
+    /// Usuário novo, com a senha inicial (mostrada uma única vez).
+    Novo(String),
+    /// Usuário que já existia: entra na organização com a senha que já tem.
+    Existente,
+    /// Já era membro.
+    JaMembro,
+}
+
+/// Convida por e-mail: cria o usuário se faltar (senha inicial gerada, `hash` calculado por quem chama) e o torna membro.
+pub async fn convidar(cli: &mut Client, org: Org, email: &str, papel: Papel, gerar_hash: impl FnOnce(&str) -> String) -> Res<(Convite, i64)> {
+    let tx = cli.transaction().await.map_err(e)?;
+    let (usuario_id, novo) = match tx.query_opt("SELECT id FROM usuarios WHERE email=$1", &[&email]).await.map_err(e)? {
+        Some(r) => (r.get::<_, i64>(0), None),
+        None => {
+            let senha = aleatorio_hex(&tx, 20).await?;
+            let hash = gerar_hash(&senha);
+            let r = tx
+                .query_opt("INSERT INTO usuarios (email, senha_hash) VALUES ($1, $2) ON CONFLICT (email) DO NOTHING RETURNING id", &[&email, &hash])
+                .await
+                .map_err(e)?;
+            match r {
+                Some(r) => (r.get(0), Some(senha)),
+                None => (tx.query_one("SELECT id FROM usuarios WHERE email=$1", &[&email]).await.map_err(e)?.get(0), None),
+            }
+        }
+    };
+    let n = tx
+        .execute("INSERT INTO membros (org_id, usuario_id, papel) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING", &[&org.0, &usuario_id, &papel.texto()])
+        .await
+        .map_err(e)?;
+    tx.commit().await.map_err(e)?;
+    let c = match (n, novo) {
+        (0, _) => Convite::JaMembro,
+        (_, Some(s)) => Convite::Novo(s),
+        (_, None) => Convite::Existente,
+    };
+    Ok((c, usuario_id))
+}
+
+/// Resultado de mudar ou remover membro.
+#[derive(Debug, PartialEq, Eq)]
+pub enum MudancaMembro {
+    Feito,
+    NaoEncontrado,
+    /// A organização ficaria sem dono.
+    UltimoDono,
+}
+
+pub async fn mudar_papel(cli: &Client, org: Org, usuario_id: i64, papel: Papel) -> Res<MudancaMembro> {
+    let n = cli
+        .execute(
+            "UPDATE membros SET papel=$3 WHERE org_id=$1 AND usuario_id=$2
+               AND (papel <> 'dono' OR $3 = 'dono' OR (SELECT count(*) FROM membros WHERE org_id=$1 AND papel='dono') > 1)",
+            &[&org.0, &usuario_id, &papel.texto()],
+        )
+        .await
+        .map_err(e)?;
+    resultado_membro(cli, org, usuario_id, n).await
+}
+
+pub async fn remover_membro(cli: &Client, org: Org, usuario_id: i64) -> Res<MudancaMembro> {
+    let n = cli
+        .execute(
+            "DELETE FROM membros WHERE org_id=$1 AND usuario_id=$2
+               AND (papel <> 'dono' OR (SELECT count(*) FROM membros WHERE org_id=$1 AND papel='dono') > 1)",
+            &[&org.0, &usuario_id],
+        )
+        .await
+        .map_err(e)?;
+    resultado_membro(cli, org, usuario_id, n).await
+}
+
+async fn resultado_membro(cli: &Client, org: Org, usuario_id: i64, n: u64) -> Res<MudancaMembro> {
+    if n > 0 {
+        return Ok(MudancaMembro::Feito);
+    }
+    let existe = cli.query_opt("SELECT 1 FROM membros WHERE org_id=$1 AND usuario_id=$2", &[&org.0, &usuario_id]).await.map_err(e)?.is_some();
+    Ok(if existe { MudancaMembro::UltimoDono } else { MudancaMembro::NaoEncontrado })
+}
+
+pub struct OrgCriada {
+    pub org: Org,
+    /// Senha inicial, só quando o usuário foi criado agora.
+    pub senha_inicial: Option<String>,
+}
+
+/// Cria a organização e o dono (usuário novo com senha gerada, ou existente promovido a dono dela).
+pub async fn criar_org(cli: &mut Client, slug: &str, nome: &str, email: &str, gerar_hash: impl FnOnce(&str) -> String) -> Res<OrgCriada> {
+    if !slug_valido(slug) {
+        return Err("slug inválido (use a-z, 0-9 e hífen)".into());
+    }
+    if nome.trim().is_empty() {
+        return Err("nome vazio".into());
+    }
+    let email = normalizar_email(email);
+    if !email_valido(&email) {
+        return Err("e-mail inválido".into());
+    }
+    let tx = cli.transaction().await.map_err(e)?;
+    let org: i64 = tx
+        .query_opt("INSERT INTO organizacoes (slug, nome) VALUES ($1, $2) ON CONFLICT (slug) DO NOTHING RETURNING id", &[&slug, &nome.trim()])
+        .await
+        .map_err(e)?
+        .ok_or_else(|| format!("a organização {slug} já existe"))?
+        .get(0);
+    let (uid, senha) = match tx.query_opt("SELECT id FROM usuarios WHERE email=$1", &[&email]).await.map_err(e)? {
+        Some(r) => (r.get::<_, i64>(0), None),
+        None => {
+            let senha = aleatorio_hex(&tx, 20).await?;
+            let hash = gerar_hash(&senha);
+            let id: i64 = tx.query_one("INSERT INTO usuarios (email, senha_hash) VALUES ($1, $2) RETURNING id", &[&email, &hash]).await.map_err(e)?.get(0);
+            (id, Some(senha))
+        }
+    };
+    tx.execute("INSERT INTO membros (org_id, usuario_id, papel) VALUES ($1, $2, 'dono')", &[&org, &uid]).await.map_err(e)?;
+    tx.execute(
+        "INSERT INTO auditoria (org_id, usuario_id, acao, alvo) VALUES ($1, $2, 'org_criar', $3)",
+        &[&org, &uid, &slug],
+    )
+    .await
+    .map_err(e)?;
+    tx.commit().await.map_err(e)?;
+    Ok(OrgCriada { org: Org(org), senha_inicial: senha })
+}
+
+/// Partida idempotente: sem usuário nenhum, cria o administrador como dono de `axapps`; sem token nenhum, registra o atual.
+/// `gerar_hash` só roda quando falta usuário.
+pub async fn bootstrap(cli: &mut Client, email: &str, senha: &str, token: &str, gerar_hash: impl FnOnce(&str) -> String) -> Res<()> {
+    let tx = cli.transaction().await.map_err(e)?;
+    tx.batch_execute("SELECT pg_advisory_xact_lock(7002)").await.map_err(e)?;
+    let org: i64 = tx.query_one("SELECT id FROM organizacoes WHERE slug='axapps'", &[]).await.map_err(e)?.get(0);
+    let usuarios: i64 = tx.query_one("SELECT count(*) FROM usuarios", &[]).await.map_err(e)?.get(0);
+    if usuarios == 0 {
+        let email = normalizar_email(email);
+        let hash = gerar_hash(senha);
+        let uid: i64 = tx.query_one("INSERT INTO usuarios (email, senha_hash) VALUES ($1, $2) RETURNING id", &[&email, &hash]).await.map_err(e)?.get(0);
+        tx.execute("INSERT INTO membros (org_id, usuario_id, papel) VALUES ($1, $2, 'dono')", &[&org, &uid]).await.map_err(e)?;
+    }
+    let tokens: i64 = tx.query_one("SELECT count(*) FROM tokens", &[]).await.map_err(e)?.get(0);
+    if tokens == 0 {
+        let escopos: Vec<String> = ESCOPOS.iter().map(|x| x.to_string()).collect();
+        tx.execute(
+            "INSERT INTO tokens (org_id, nome, hash, escopos) VALUES ($1, 'agente (inicial)', $2, $3) ON CONFLICT (hash) DO NOTHING",
+            &[&org, &crate::auth::hash_token(token), &escopos],
+        )
+        .await
+        .map_err(e)?;
+    }
+    tx.commit().await.map_err(e)
+}
+
+// ---------- tokens ----------
+
+pub const ESCOPOS: [&str; 3] = ["ingest", "leitura", "comandos"];
+
+pub struct TokenAcesso {
+    pub id: i64,
+    pub org: Org,
+    pub escopos: Vec<String>,
+}
+
+/// Token ativo (não revogado, não vencido) pelo hash. Atualiza `ultimo_uso` no máximo 1x por minuto.
+pub async fn token_por_hash(cli: &Client, hash: &str) -> Res<Option<TokenAcesso>> {
+    let Some(r) = cli
+        .query_opt(
+            "SELECT id, org_id, escopos FROM tokens WHERE hash=$1 AND revogado_em IS NULL AND (expira_em IS NULL OR expira_em > now())",
+            &[&hash],
+        )
+        .await
+        .map_err(e)?
+    else {
+        return Ok(None);
+    };
+    let id: i64 = r.get(0);
+    cli.execute(
+        "UPDATE tokens SET ultimo_uso=now() WHERE id=$1 AND (ultimo_uso IS NULL OR ultimo_uso < now() - interval '1 minute')",
+        &[&id],
+    )
+    .await
+    .map_err(e)?;
+    Ok(Some(TokenAcesso { id, org: Org(r.get(1)), escopos: r.get(2) }))
+}
+
+/// Cria o token e devolve (id, valor em claro). O valor nunca mais é recuperável: só o hash fica no banco.
+pub async fn criar_token(cli: &Client, org: Org, nome: &str, escopos: &[String], validade_dias: Option<i64>) -> Res<(i64, String)> {
+    if escopos.is_empty() || escopos.iter().any(|x| !ESCOPOS.contains(&x.as_str())) {
+        return Err("escopo inválido".into());
+    }
+    let valor = format!("tw_{}", aleatorio_hex(cli, 48).await?);
+    let id: i64 = cli
+        .query_one(
+            "INSERT INTO tokens (org_id, nome, hash, escopos, expira_em)
+             VALUES ($1, $2, $3, $4, CASE WHEN $5::int IS NULL THEN NULL ELSE now() + make_interval(days => $5::int) END) RETURNING id",
+            &[&org.0, &limpa(nome).trim(), &crate::auth::hash_token(&valor), &escopos, &validade_dias.map(|d| d.clamp(1, 3650) as i32)],
+        )
+        .await
+        .map_err(e)?
+        .get(0);
+    Ok((id, valor))
+}
+
+pub struct TokenLinha {
+    pub id: i64,
+    pub nome: String,
+    pub escopos: Vec<String>,
+    pub criado_em: DateTime<Utc>,
+    pub ultimo_uso: Option<DateTime<Utc>>,
+    pub revogado_em: Option<DateTime<Utc>>,
+    pub expira_em: Option<DateTime<Utc>>,
+}
+
+pub async fn tokens(cli: &Client, org: Org) -> Res<Vec<TokenLinha>> {
+    Ok(cli
+        .query("SELECT id, nome, escopos, criado_em, ultimo_uso, revogado_em, expira_em FROM tokens WHERE org_id=$1 ORDER BY id DESC", &[&org.0])
+        .await
+        .map_err(e)?
+        .iter()
+        .map(|r| TokenLinha {
+            id: r.get(0),
+            nome: r.get(1),
+            escopos: r.get(2),
+            criado_em: r.get(3),
+            ultimo_uso: r.get(4),
+            revogado_em: r.get(5),
+            expira_em: r.get(6),
+        })
+        .collect())
+}
+
+/// Revoga (só da própria organização). `false` se não existe ou já estava revogado.
+pub async fn revogar_token(cli: &Client, org: Org, id: i64) -> Res<bool> {
+    Ok(cli.execute("UPDATE tokens SET revogado_em=now() WHERE id=$1 AND org_id=$2 AND revogado_em IS NULL", &[&id, &org.0]).await.map_err(e)? > 0)
+}
+
+// ---------- auditoria ----------
+
+pub async fn auditar(cli: &Client, org: Org, usuario: Option<i64>, token: Option<i64>, acao: &str, alvo: &str, detalhe: serde_json::Value) -> Res<()> {
+    cli.execute(
+        "INSERT INTO auditoria (org_id, usuario_id, token_id, acao, alvo, detalhe) VALUES ($1, $2, $3, $4, $5, $6)",
+        &[&org.0, &usuario, &token, &acao, &limpa(alvo).chars().take(200).collect::<String>(), &detalhe],
+    )
+    .await
+    .map_err(e)?;
+    Ok(())
+}
+
+pub struct AuditLinha {
+    pub em: DateTime<Utc>,
+    pub quem: String,
+    pub acao: String,
+    pub alvo: String,
+    pub detalhe: serde_json::Value,
+}
+
+/// Últimas 200 linhas da organização.
+pub async fn auditoria(cli: &Client, org: Org) -> Res<Vec<AuditLinha>> {
+    Ok(cli
+        .query(
+            "SELECT a.em, COALESCE(u.email, CASE WHEN a.token_id IS NOT NULL THEN 'token #' || a.token_id END, 'sistema'), a.acao, a.alvo, a.detalhe
+             FROM auditoria a LEFT JOIN usuarios u ON u.id = a.usuario_id
+             WHERE a.org_id=$1 ORDER BY a.id DESC LIMIT 200",
+            &[&org.0],
+        )
+        .await
+        .map_err(e)?
+        .iter()
+        .map(|r| AuditLinha { em: r.get(0), quem: r.get(1), acao: r.get(2), alvo: r.get(3), detalhe: r.get(4) })
+        .collect())
+}
+
+/// Organizações existentes (para a verificação agendada, que percorre todas).
+pub async fn todas_orgs(cli: &Client) -> Res<Vec<Org>> {
+    Ok(cli.query("SELECT id FROM organizacoes ORDER BY id", &[]).await.map_err(e)?.iter().map(|r| Org(r.get(0))).collect())
 }

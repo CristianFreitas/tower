@@ -12,11 +12,13 @@ async fn ingest_sem_token_401() {
     assert_eq!(r.status, 401);
 }
 
+// O token agora é conferido no banco (hash em `tokens`), então estes casos usam o banco de teste.
 #[tokio::test]
 async fn ingest_token_errado_401() {
-    let r = chamar(&app(DB_FALSO), "POST", "/api/ingest", Some("errado"), None, Some((JSON, "{}"))).await;
+    let Some(u) = url() else { return };
+    let r = chamar(&app(&u), "POST", "/api/ingest", Some("errado"), None, Some((JSON, "{}"))).await;
     assert_eq!(r.status, 401);
-    let r = chamar(&app(DB_FALSO), "GET", "/api/agente/estado", Some("errado"), None, None).await;
+    let r = chamar(&app(&u), "GET", "/api/agente/estado", Some("errado"), None, None).await;
     assert_eq!(r.status, 401);
 }
 
@@ -28,7 +30,8 @@ async fn cookie_nao_vale_na_api() {
 
 #[tokio::test]
 async fn ingest_json_invalido_400() {
-    let r = chamar(&app(DB_FALSO), "POST", "/api/ingest", Some(TOKEN), None, Some((JSON, "{nao e json"))).await;
+    let Some(u) = url() else { return };
+    let r = chamar(&app(&u), "POST", "/api/ingest", Some(TOKEN), None, Some((JSON, "{nao e json"))).await;
     assert_eq!(r.status, 400);
     assert!(r.corpo.contains("erro"));
 }
@@ -69,8 +72,9 @@ async fn login_abre_sem_cookie() {
 
 #[tokio::test]
 async fn corpo_acima_de_4mb_413() {
+    let Some(u) = url() else { return };
     let grande = "x".repeat(5 * 1024 * 1024);
-    let r = chamar(&app(DB_FALSO), "POST", "/api/ingest", Some(TOKEN), None, Some((JSON, &grande))).await;
+    let r = chamar(&app(&u), "POST", "/api/ingest", Some(TOKEN), None, Some((JSON, &grande))).await;
     assert_eq!(r.status, 413);
     assert!(r.corpo.contains("4 MB"), "{}", r.corpo);
 }
@@ -78,8 +82,9 @@ async fn corpo_acima_de_4mb_413() {
 #[tokio::test]
 async fn corpo_de_3mb_passa_do_limite() {
     // JSON inválido (400) prova que o corpo de 3 MB foi lido e não barrado por tamanho.
+    let Some(u) = url() else { return };
     let medio = "x".repeat(3 * 1024 * 1024);
-    let r = chamar(&app(DB_FALSO), "POST", "/api/ingest", Some(TOKEN), None, Some((JSON, &medio))).await;
+    let r = chamar(&app(&u), "POST", "/api/ingest", Some(TOKEN), None, Some((JSON, &medio))).await;
     assert_eq!(r.status, 400);
 }
 
@@ -110,7 +115,9 @@ async fn rota_do_cron_so_aceita_o_cron_secret() {
         assert_eq!(r.status, esperado, "{bearer:?}");
     }
     // O CRON_SECRET não abre as rotas do agente.
-    assert_eq!(chamar(&app(DB_FALSO), "GET", "/api/agente/estado", Some(CRON), None, None).await.status, 401);
+    if let Some(u) = url() {
+        assert_eq!(chamar(&app(&u), "GET", "/api/agente/estado", Some(CRON), None, None).await.status, 401);
+    }
     // Sem CRON_SECRET configurado a rota fica desligada.
     let mut c = cfg(DB_FALSO);
     c.cron_secret = None;

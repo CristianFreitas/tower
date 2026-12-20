@@ -16,7 +16,7 @@ tower = { version = "0.5", features = ["util"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 maud = { version = "0.27", features = ["axum"] }
-tokio-postgres = { version = "0.7", features = ["with-chrono-0_4"] }
+tokio-postgres = { version = "0.7", features = ["with-chrono-0_4", "with-serde_json-1"] }
 tokio-postgres-rustls = "0.13"
 deadpool-postgres = "0.14"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
@@ -28,10 +28,16 @@ hmac = "0.12"
 sha2 = "0.10"
 subtle = "2"
 hex = "0.4"
+argon2 = { version = "0.5", features = ["std", "password-hash", "rand"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
 
 [[bin]]
 name = "painel"
 path = "api/painel.rs"
+
+[[bin]]
+name = "torre-admin"
+path = "src/bin/torre-admin.rs"
 
 [[bin]]
 name = "dev"
@@ -43,4 +49,4 @@ lto = "fat"
 opt-level = 3
 
 [dev-dependencies]
-tokio-postgres = "0.7"
+tokio-postgres = { version = "0.7", features = ["with-serde_json-1"] }

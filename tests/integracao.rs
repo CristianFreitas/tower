@@ -200,7 +200,7 @@ async fn slug_com_espaco_e_acento_e_codificado_no_redirect() {
     let slug = format!("a b é {s}");
     // O ingest só aceita slug [a-z0-9-]; fluxos antigos ainda podem ter outro formato, então grava direto.
     ingest(&app, json!({ "fluxos": [fluxo_json(&format!("base-{s}"))] })).await;
-    db.execute("INSERT INTO fluxos (slug, nome) VALUES ($1, 'Fluxo com nome estranho')", &[&slug]).await.unwrap();
+    db.execute("INSERT INTO fluxos (org_id, slug, nome) VALUES ((SELECT id FROM organizacoes WHERE slug='axapps'), $1, 'Fluxo com nome estranho')", &[&slug]).await.unwrap();
     let cod = tower_panel::web::url_seg(&slug);
     assert!(!cod.contains(' ') && cod.contains("%20") && cod.contains("%C3%A9"));
     let ck = cookie_sessao(&u).await;
@@ -405,11 +405,11 @@ async fn login_certo_cria_sessao_de_7_dias_e_errado_demora() {
     let ip = ip_unico(&sufixo());
     let h = [("x-forwarded-for", ip.as_str())];
     let t = std::time::Instant::now();
-    let r = chamar_h(&app, "POST", "/login", None, None, Some((FORM, "senha=errada")), &h).await;
+    let r = chamar_h(&app, "POST", "/login", None, None, Some((FORM, &format!("email={ADMIN}&senha=errada"))), &h).await;
     assert_eq!(r.status, 401);
     assert!(r.set_cookie.is_none());
     assert!(t.elapsed() >= std::time::Duration::from_millis(990));
-    let r = chamar_h(&app, "POST", "/login", None, None, Some((FORM, &format!("senha={SENHA}"))), &h).await;
+    let r = chamar_h(&app, "POST", "/login", None, None, Some((FORM, &format!("email={ADMIN}&senha={SENHA}"))), &h).await;
     assert_eq!(r.status, 303);
     let c = r.set_cookie.clone().expect("cookie");
     for atributo in ["HttpOnly", "Secure", "SameSite=Lax", "Max-Age=604800"] {
@@ -435,7 +435,7 @@ async fn login_com_mais_de_10_falhas_em_15_min_da_429() {
         .map(|_| {
             let (app, ip) = (app.clone(), ip.clone());
             tokio::spawn(async move {
-                chamar_h(&app, "POST", "/login", None, None, Some((FORM, "senha=errada")), &[("x-forwarded-for", ip.as_str())]).await.status
+                chamar_h(&app, "POST", "/login", None, None, Some((FORM, &format!("email={ADMIN}&senha=errada"))), &[("x-forwarded-for", ip.as_str())]).await.status
             })
         })
         .collect();
@@ -444,16 +444,16 @@ async fn login_com_mais_de_10_falhas_em_15_min_da_429() {
     }
     // A 11ª é barrada mesmo com a senha certa, sem criar cookie.
     let h = [("x-forwarded-for", ip.as_str())];
-    let r = chamar_h(&app, "POST", "/login", None, None, Some((FORM, &format!("senha={SENHA}"))), &h).await;
+    let r = chamar_h(&app, "POST", "/login", None, None, Some((FORM, &format!("email={ADMIN}&senha={SENHA}"))), &h).await;
     assert_eq!(r.status, 429);
     assert!(r.set_cookie.is_none());
     // Outro IP não é afetado.
     let outro = ip_unico(&format!("{}x", sufixo()));
-    let r = chamar_h(&app, "POST", "/login", None, None, Some((FORM, &format!("senha={SENHA}"))), &[("x-forwarded-for", outro.as_str())]).await;
+    let r = chamar_h(&app, "POST", "/login", None, None, Some((FORM, &format!("email={ADMIN}&senha={SENHA}"))), &[("x-forwarded-for", outro.as_str())]).await;
     assert_eq!(r.status, 303);
     // Passada a janela de 15 minutos, volta a aceitar.
     db.execute("UPDATE login_tentativas SET em = now() - interval '16 minutes' WHERE ip=$1", &[&ip]).await.unwrap();
-    let r = chamar_h(&app, "POST", "/login", None, None, Some((FORM, &format!("senha={SENHA}"))), &h).await;
+    let r = chamar_h(&app, "POST", "/login", None, None, Some((FORM, &format!("email={ADMIN}&senha={SENHA}"))), &h).await;
     assert_eq!(r.status, 303);
 }
 
@@ -462,7 +462,7 @@ async fn sessao_revogada_ou_vencida_nao_entra() {
     let Some(u) = url() else { return };
     let (app, db) = (app(&u), direto(&u).await);
     let ip = ip_unico(&sufixo());
-    let login = chamar_h(&app, "POST", "/login", None, None, Some((FORM, &format!("senha={SENHA}"))), &[("x-forwarded-for", ip.as_str())]).await;
+    let login = chamar_h(&app, "POST", "/login", None, None, Some((FORM, &format!("email={ADMIN}&senha={SENHA}"))), &[("x-forwarded-for", ip.as_str())]).await;
     let ck = cookie_do_login(&login);
     assert_eq!(chamar(&app, "GET", "/comandos", None, Some(&ck), None).await.status, 200);
     let r = painel_post(&app, "/sair", &ck, None).await;
@@ -569,7 +569,7 @@ async fn verificacao_agendada_alerta_uma_vez_resolve_e_aplica_retencao() {
     // Agenda anual com criação antiga e nenhuma atividade: atrasado. O outro bate agora: em dia.
     for (sl, criado) in [(&slug, "2020-01-01T00:00:00Z"), (&ok, "2020-01-01T00:00:00Z")] {
         db.execute(
-            "INSERT INTO fluxos (slug, nome, agenda, criado_em) VALUES ($1, $1, '0 0 1 1 *', $2::text::timestamptz)",
+            "INSERT INTO fluxos (org_id, slug, nome, agenda, criado_em) VALUES ((SELECT id FROM organizacoes WHERE slug='axapps'), $1, $1, '0 0 1 1 *', $2::text::timestamptz)",
             &[sl, &criado],
         )
         .await
@@ -578,7 +578,7 @@ async fn verificacao_agendada_alerta_uma_vez_resolve_e_aplica_retencao() {
     ingest(&app, json!({ "batimentos": [{ "fluxo": ok, "visto_em": agora_rfc(0) }] })).await;
     let antiga = ("a", format!("velha-{s}"));
     db.execute(
-        "INSERT INTO execucoes (chave, fluxo, inicio, fim, status) VALUES ($1, $2, now() - interval '400 days', now() - interval '400 days', 'sucesso')",
+        "INSERT INTO execucoes (org_id, chave, fluxo, inicio, fim, status) VALUES ((SELECT id FROM organizacoes WHERE slug='axapps'), $1, $2, now() - interval '400 days', now() - interval '400 days', 'sucesso')",
         &[&antiga.1, &slug],
     )
     .await

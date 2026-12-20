@@ -9,6 +9,7 @@ use tokio_postgres::config::{ChannelBinding, SslMode};
 const MIGRACOES: &[(&str, &str)] = &[
     ("0001", include_str!("../migrations/0001.sql")),
     ("0002_seguro", include_str!("../migrations/0002_seguro.sql")),
+    ("0003_multiempresa", include_str!("../migrations/0003_multiempresa.sql")),
 ];
 
 /// Mensagem com a cadeia completa de causas (`source()`).
@@ -45,14 +46,27 @@ pub async fn migrar(cli: &mut tokio_postgres::Client) -> Result<(), String> {
     tx.commit().await.map_err(|e| cadeia(&e))
 }
 
+/// Credenciais atuais (`TOWER_ADMIN_EMAIL`, `TOWER_SENHA`, `TOWER_TOKEN`) que a partida registra se o banco ainda não tem usuário ou token.
+#[derive(Clone)]
+pub struct Bootstrap {
+    pub email: String,
+    pub senha: String,
+    pub token: String,
+}
+
 pub struct Db {
     url: String,
+    bootstrap: Option<Bootstrap>,
     pool: OnceCell<Pool>,
 }
 
 impl Db {
     pub fn new(url: &str) -> Db {
-        Db { url: url.to_string(), pool: OnceCell::new() }
+        Db { url: url.to_string(), bootstrap: None, pool: OnceCell::new() }
+    }
+
+    pub fn com_bootstrap(url: &str, b: Option<Bootstrap>) -> Db {
+        Db { url: url.to_string(), bootstrap: b, pool: OnceCell::new() }
     }
 
     async fn criar_pool(&self) -> Result<Pool, String> {
@@ -87,6 +101,9 @@ impl Db {
             Err(_) => pool.get().await.map_err(|e| format!("banco indisponível: {}", cadeia(&e)))?,
         };
         migrar(&mut cli).await?;
+        if let Some(b) = &self.bootstrap {
+            crate::dados::bootstrap(&mut cli, &b.email, &b.senha, &b.token, crate::auth::hash_senha).await?;
+        }
         drop(cli);
         Ok(pool)
     }
