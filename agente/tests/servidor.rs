@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -17,6 +18,11 @@ struct Falso {
 }
 
 fn subir(estado_json: String) -> Falso {
+    subir_com(estado_json, Arc::new(AtomicBool::new(false)))
+}
+
+/// `falha_confirmar` ligado: as confirmações de comando respondem 500.
+fn subir_com(estado_json: String, falha_confirmar: Arc<AtomicBool>) -> Falso {
     let srv = tiny_http::Server::http("127.0.0.1:0").unwrap();
     let porta = srv.server_addr().to_ip().unwrap().port();
     let reqs = Arc::new(Mutex::new(Vec::new()));
@@ -37,6 +43,10 @@ fn subir(estado_json: String) -> Falso {
             } else {
                 r#"{"fluxos":0,"execucoes":0,"batimentos":0,"id":1}"#.to_string()
             };
+            if caminho.contains("/confirmar") && falha_confirmar.load(Ordering::SeqCst) {
+                let _ = rq.respond(tiny_http::Response::from_string("{}").with_status_code(500));
+                continue;
+            }
             let _ = rq.respond(tiny_http::Response::from_string(resp).with_header(
                 "Content-Type: application/json".parse::<tiny_http::Header>().unwrap(),
             ));
@@ -200,4 +210,78 @@ fn verificar_nao_usa_rede() {
     assert_eq!(o.status.code(), Some(0));
     let j: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
     assert!(j["execucoes"].is_array());
+}
+
+#[test]
+fn confirmacao_que_falha_nao_repete_o_comando() {
+    let d = dir("srv7");
+    let marca = d.join("rodou");
+    let falha = Arc::new(AtomicBool::new(true));
+    let f = subir_com(
+        r#"{"pausados":[],"comandos":[{"id":31,"fluxo":"diario","acao":"rodar_agora","criado_em":"x","expira_em":"y"}]}"#.into(),
+        falha.clone(),
+    );
+    let cfg = escrever_cfg(&d, f.porta, &marca);
+    let estado = d.join("enviados.json");
+    // Ciclo 1: executa, a confirmação cai (500) e o sincronizar sai com erro.
+    assert_eq!(bin(&["sincronizar"], &cfg, &estado).status.code(), Some(1));
+    assert!(esperar(&marca), "o primeiro ciclo deveria executar");
+    let disparados = std::fs::read_to_string(d.join("comandos-disparados.json")).expect("arquivo de disparados");
+    assert_eq!(serde_json::from_str::<Vec<i64>>(&disparados).unwrap(), vec![31]);
+    // Ciclo 2: o servidor ainda entrega o comando; o agente só reconfirma, sem executar de novo.
+    std::fs::remove_file(&marca).unwrap();
+    falha.store(false, Ordering::SeqCst);
+    assert_eq!(bin(&["sincronizar"], &cfg, &estado).status.code(), Some(0));
+    thread::sleep(std::time::Duration::from_millis(600));
+    assert!(!marca.exists(), "o comando foi executado duas vezes");
+    let rs = f.reqs.lock().unwrap().clone();
+    let confs: Vec<_> = rs.iter().filter(|r| r.caminho == "/api/agente/comandos/31/confirmar").collect();
+    assert_eq!(confs.len(), 2);
+    let ultima: serde_json::Value = serde_json::from_str(&confs[1].corpo).unwrap();
+    assert_eq!(ultima["ok"], true);
+}
+
+#[test]
+fn url_http_fora_do_localhost_e_recusada_sem_abrir_conexao() {
+    let d = dir("srv8");
+    let f = subir(r#"{"pausados":[],"comandos":[]}"#.into());
+    let cfg = escrever_cfg(&d, f.porta, &d.join("m"));
+    let txt = std::fs::read_to_string(&cfg).unwrap().replace(&format!("http://127.0.0.1:{}/", f.porta), "http://tower.exemplo.com/");
+    std::fs::write(&cfg, txt).unwrap();
+    let o = bin(&["sincronizar"], &cfg, &d.join("e.json"));
+    assert_eq!(o.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("http recusada"), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(f.reqs.lock().unwrap().is_empty());
+    assert!(!d.join("e.json").exists());
+}
+
+#[test]
+fn segredos_do_log_nao_saem_na_carga() {
+    let d = dir("srv9");
+    let logs = d.join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    std::fs::write(
+        logs.join("2026-11-30-0900-diario.log"),
+        "== 2026-11-30T09:00:05-03:00 diario conta=/x\ncurl -H 'Authorization: Bearer abc123SEGREDO' password=hunter2\nAWS_KEY=AKIAABCDEFGHIJKLMNOP\n== EXIT=0 2026-11-30T09:04:15-03:00\n",
+    )
+    .unwrap();
+    let f = subir(r#"{"pausados":[],"comandos":[]}"#.into());
+    let cfg = d.join("agent.toml");
+    std::fs::write(
+        &cfg,
+        format!(
+            "url = \"http://127.0.0.1:{}/\"\ntoken = \"segredo\"\n[[fluxo]]\nslug = \"diario\"\nnome = \"D\"\nprojeto = \"p\"\nagenda = \"0 9 * * *\"\ncomando = \"true\"\nlog_glob = \"{}/*-diario.log\"\ntipo = \"marcadores\"\n",
+            f.porta,
+            logs.display()
+        ),
+    )
+    .unwrap();
+    assert_eq!(bin(&["sincronizar"], &cfg, &d.join("e.json")).status.code(), Some(0));
+    let rs = f.reqs.lock().unwrap().clone();
+    let ing = rs.iter().find(|r| r.caminho == "/api/ingest").unwrap();
+    for segredo in ["abc123SEGREDO", "hunter2", "AKIAABCDEFGHIJKLMNOP"] {
+        assert!(!ing.corpo.contains(segredo), "vazou {segredo}");
+    }
+    assert!(ing.corpo.contains("[REDIGIDO]"));
+    assert!(ing.corpo.contains("EXIT=0"));
 }

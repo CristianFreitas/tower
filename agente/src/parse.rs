@@ -46,7 +46,7 @@ pub fn chave(caminho: &str, inicio: &str) -> String {
     h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Últimas 200 linhas, no máximo 64 KiB, UTF-8 com perda.
+/// Últimas 200 linhas, no máximo 64 KiB, UTF-8 com perda, sem segredos óbvios (`redigir`).
 pub fn log_final(bytes: &[u8]) -> String {
     let mut inicio = bytes.len();
     let mut linhas = 0;
@@ -70,7 +70,7 @@ pub fn log_final(bytes: &[u8]) -> String {
             trecho = &trecho[1..];
         }
     }
-    String::from_utf8_lossy(trecho).replace('\0', "")
+    crate::redigir::redigir(&String::from_utf8_lossy(trecho).replace('\0', ""))
 }
 
 fn data_apos<'a>(linha: &'a str, prefixo: &str) -> Option<&'a str> {

@@ -60,7 +60,32 @@ fn bearer(cfg: &Config) -> String {
     format!("Bearer {}", cfg.token)
 }
 
+/// O token vai em todo pedido: só `https`, ou `http` para a própria máquina.
+pub fn validar_url(url: &str) -> Result<(), String> {
+    let (esquema, resto) = url.split_once("://").ok_or_else(|| format!("url inválida: {url}"))?;
+    let autoridade = resto.split(['/', '?', '#']).next().unwrap_or("");
+    if autoridade.is_empty() || autoridade.contains('@') {
+        return Err(format!("url inválida: {url}"));
+    }
+    match esquema.to_ascii_lowercase().as_str() {
+        "https" => Ok(()),
+        "http" => {
+            let host = match autoridade.strip_prefix('[') {
+                Some(v6) => v6.split(']').next().unwrap_or("").to_string(),
+                None => autoridade.split(':').next().unwrap_or("").to_string(),
+            };
+            if matches!(host.to_ascii_lowercase().as_str(), "localhost" | "127.0.0.1" | "::1") {
+                Ok(())
+            } else {
+                Err(format!("url http recusada (o token iria em texto puro): use https, ou http só em localhost: {url}"))
+            }
+        }
+        outro => Err(format!("esquema não suportado: {outro}")),
+    }
+}
+
 fn post(cfg: &Config, caminho: &str, corpo: &Value, seg: u64) -> Result<Value, String> {
+    validar_url(&cfg.url)?;
     let r = agente(seg)
         .post(&url(cfg, caminho))
         .set("Authorization", &bearer(cfg))
@@ -70,6 +95,7 @@ fn post(cfg: &Config, caminho: &str, corpo: &Value, seg: u64) -> Result<Value, S
 }
 
 pub fn buscar_estado(cfg: &Config, seg: u64) -> Result<Estado, String> {
+    validar_url(&cfg.url)?;
     let r = agente(seg)
         .get(&url(cfg, "/api/agente/estado"))
         .set("Authorization", &bearer(cfg))
@@ -93,6 +119,33 @@ fn salvar_enviados(p: &Path, m: &BTreeMap<String, String>) -> Result<(), String>
     std::fs::write(&tmp, serde_json::to_string_pretty(m).unwrap())
         .and_then(|_| std::fs::rename(&tmp, p))
         .map_err(|e| format!("estado: {e}"))
+}
+
+/// Arquivo dos comandos já disparados, ao lado do estado.
+pub fn disparados_path(estado_path: &Path) -> std::path::PathBuf {
+    estado_path.with_file_name("comandos-disparados.json")
+}
+
+pub fn carregar_disparados(p: &Path) -> Vec<i64> {
+    std::fs::read_to_string(p).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+/// Quantos ids ficam guardados (os mais recentes).
+const MAX_DISPARADOS: usize = 1000;
+
+/// Grava o id antes de executar: se a confirmação falhar, o comando não roda de novo.
+fn marcar_disparado(p: &Path, ids: &mut Vec<i64>, id: i64) -> Result<(), String> {
+    ids.push(id);
+    if ids.len() > MAX_DISPARADOS {
+        ids.drain(..ids.len() - MAX_DISPARADOS);
+    }
+    if let Some(d) = p.parent() {
+        std::fs::create_dir_all(d).map_err(|e| format!("disparados: {e}"))?;
+    }
+    let tmp = p.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_string(ids).unwrap())
+        .and_then(|_| std::fs::rename(&tmp, p))
+        .map_err(|e| format!("disparados: {e}"))
 }
 
 /// Trava exclusiva não bloqueante. `None` = outro sincronizar em curso.
@@ -165,16 +218,24 @@ pub fn sincronizar(cfg: &Config, estado_path: &Path) -> Result<String, String> {
 
     let est = buscar_estado(cfg, 10)?;
     let mut rodados = 0;
+    let disp_path = disparados_path(estado_path);
+    let mut disparados = carregar_disparados(&disp_path);
     for c in est.comandos.iter().filter(|c| c.acao == "rodar_agora") {
         let (ok, detalhe) = match cfg.fluxos.iter().find(|f| f.slug == c.fluxo) {
             None => (false, "fluxo desconhecido no agente".to_string()),
             Some(_) if est.pausados.contains(&c.fluxo) => (false, "pausado".to_string()),
-            Some(f) => match disparar(f) {
-                Ok(pid) => {
-                    rodados += 1;
-                    (true, format!("pid {pid}"))
-                }
+            // Já disparado num ciclo anterior cuja confirmação falhou: só confirma de novo.
+            Some(_) if disparados.contains(&c.id) => (true, "já disparado antes; confirmação reenviada".to_string()),
+            Some(f) => match marcar_disparado(&disp_path, &mut disparados, c.id) {
+                // Sem conseguir gravar o id não há como garantir "uma vez só": não executa.
                 Err(e) => (false, e),
+                Ok(()) => match disparar(f) {
+                    Ok(pid) => {
+                        rodados += 1;
+                        (true, format!("pid {pid}"))
+                    }
+                    Err(e) => (false, e),
+                },
             },
         };
         post(cfg, &format!("/api/agente/comandos/{}/confirmar", c.id), &json!({"ok": ok, "detalhe": detalhe}), 10)?;
