@@ -78,6 +78,7 @@ type S = State<Arc<Estado>>;
 pub fn router(estado: Arc<Estado>) -> Router {
     Router::new()
         .route("/", get(operacao::inicio))
+        .route("/relatorio", get(relatorio::relatorio_pagina))
         .route("/agentes", get(agentes::agentes_pagina))
         .route("/agentes/{slug}", get(agentes::agente_pagina))
         .route("/agentes/{slug}/fragmento", get(agentes::agente_fragmento))
@@ -469,6 +470,7 @@ fn pagina(ctx: Option<&Painel>, titulo: &str, ativo: &str, corpo: Markup) -> Mar
     if operador {
         itens.push(("/conexoes", "Conexões"));
     }
+    itens.push(("/relatorio", "Relatório"));
     itens.push(("/permissoes", "Permissões"));
     itens.push(("/conectar", "Conectar"));
     let ativo_nav = |href: &str| ativo == href || (href != "/" && ativo.starts_with(href));
@@ -581,6 +583,7 @@ mod agentes;
 mod conexoes;
 mod onboarding;
 mod operacao;
+mod relatorio;
 
 // ---------- login ----------
 

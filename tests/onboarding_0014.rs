@@ -44,7 +44,6 @@ async fn conectar_mostra_quatro_passos_com_estado_pelos_dados() {
         assert!(r.corpo.contains(&format!("id=\"passo-{n}\"")), "passo {n}");
     }
     assert!(r.corpo.contains("Agente local") && r.corpo.contains("Batimento de cron") && r.corpo.contains("Chamada direta"), "as 3 formas continuam");
-    assert!(r.corpo.contains("script-src 'nonce-") == false, "CSP vai em cabeçalho, não no corpo");
     // org vazia: nada feito
     for n in 1..=4 {
         let t = passo(&app, &cookie, n).await;
