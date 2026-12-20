@@ -57,7 +57,7 @@ pub(crate) async fn passo(cli: &Client, org: Org, exec: i64, ordem: i32, c: &Con
             let mut s = Saida::ok(if m.is_empty() {
                 format!("nenhuma mudança registrada no projeto {} entre {} e {}", c.projeto, dia_hora(de), dia_hora(c.evento_em))
             } else {
-                format!("{} mudanças no projeto {} entre {} e {}", m.len(), c.projeto, dia_hora(de), dia_hora(c.evento_em))
+                format!("{} no projeto {} entre {} e {}", plural(m.len(), "mudança", "mudanças"), c.projeto, dia_hora(de), dia_hora(c.evento_em))
             });
             s.evidencias = m.iter().take(5).map(|x| (format!("commit {} · {} · {}", x.sha, x.mensagem, dia_hora(x.em)), Some(format!("mudanca:{}:{}", x.projeto, x.sha)))).collect();
             Ok(s)
@@ -68,7 +68,7 @@ pub(crate) async fn passo(cli: &Client, org: Org, exec: i64, ordem: i32, c: &Con
             Ok(Saida::ok(if v.is_empty() {
                 format!("nenhum outro fluxo do projeto {} falhou na janela", c.projeto)
             } else {
-                format!("{} outro(s) fluxo(s) do projeto {} falharam na janela: {}", v.len(), c.projeto, v.join(", "))
+                format!("{} do projeto {} {} na janela: {}", plural(v.len(), "outro fluxo", "outros fluxos"), c.projeto, if v.len() == 1 { "falhou" } else { "falharam" }, v.join(", "))
             }))
         }
         5 => analise(cli, org, exec, c).await,
@@ -132,7 +132,7 @@ async fn analise(cli: &Client, org: Org, exec: i64, c: &Contexto) -> Result<Said
         hip.push(format!("{} fluxos do mesmo projeto falharam juntos, o que sugere causa comum (dependência ou ambiente compartilhado)", outros.len() + 1));
     }
     if !m.is_empty() {
-        hip.push(format!("houve {} mudança(s) de código antes do evento; a coincidência de horário pode ter relação, mas não está comprovada", m.len()));
+        hip.push(format!("houve {} de código antes do evento; a coincidência de horário pode ter relação, mas não está comprovada", plural(m.len(), "mudança", "mudanças")));
     }
     if !deploys.is_empty() {
         hip.push("houve deploy na janela, com a mesma ressalva".into());
@@ -144,7 +144,7 @@ async fn analise(cli: &Client, org: Org, exec: i64, c: &Contexto) -> Result<Said
     }
     t.push_str("\nIncertezas: a Tower só recebe os commits dos últimos 30 dias dos diretórios dos fluxos e não sabe o que cada commit alterou; ausência de mudança não prova que o código está certo.");
     let (grav, titulo) = if !outros.is_empty() {
-        ("alta", format!("{} e mais {} fluxo(s) de {} falharam juntos: causa comum provável", c.fluxo, outros.len(), c.projeto))
+        ("alta", format!("{} e mais {} de {} falharam juntos: causa comum provável", c.fluxo, plural(outros.len(), "fluxo", "fluxos"), c.projeto))
     } else if !m.is_empty() || !deploys.is_empty() {
         ("media", format!("{} {o_que} depois de mudança em {}: possível relação", c.fluxo, c.projeto))
     } else {
@@ -166,13 +166,13 @@ async fn passo_diario(cli: &Client, org: Org, ordem: i32, c: &Contexto) -> Resul
     let resumo: Vec<(String, i64, DateTime<Utc>)> = linhas.iter().map(|r| (r.get(0), r.get(1), r.get(2))).collect();
     if ordem == 1 {
         let total: i64 = resumo.iter().map(|r| r.1).sum();
-        return Ok(Saida::ok(format!("{total} mudanças em {} projetos nas últimas {JANELA_H} h", resumo.len())));
+        return Ok(Saida::ok(format!("{} em {} nas últimas {JANELA_H} h", plural(total, "mudança", "mudanças"), plural(resumo.len(), "projeto", "projetos"))));
     }
     let mut s = Saida::ok(format!("{} resumos por projeto gravados", resumo.len()));
     for (projeto, n, ultima) in resumo {
         s.achados.push(NovoAchado {
             gravidade: "info",
-            titulo: format!("{projeto}: {n} mudança(s) nas últimas {JANELA_H} h"),
+            titulo: format!("{projeto}: {} nas últimas {JANELA_H} h", plural(n, "mudança", "mudanças")),
             detalhe: format!("Última às {}.", dia_hora(ultima)),
             fluxo: None,
             chave: format!("mudancas:{projeto}"),

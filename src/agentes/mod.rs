@@ -506,7 +506,8 @@ fn objetivo(agente: &str, a: &Alvo) -> String {
     match (agente, a.tipo.as_str()) {
         (RELIABILITY, "resultado_parcial") => {
             let lote = a.lote.clone().unwrap_or_default();
-            format!("Conferir se os {} itens do lote {lote} de {} foram confirmados e reunir evidências do incidente #{}.", a.esperado, a.fluxo, a.incidente)
+            let itens = if a.esperado == 1 { "o item".to_string() } else { format!("os {} itens", a.esperado) };
+            format!("Conferir se {itens} do lote {lote} de {} {} confirmados e reunir evidências do incidente #{}.", a.fluxo, if a.esperado == 1 { "foi" } else { "foram" }, a.incidente)
         }
         (RELIABILITY, "falhou") => format!("Entender por que {} falhou e reunir evidências do incidente #{}.", a.fluxo, a.incidente),
         (RELIABILITY, _) => format!("Entender por que {} não rodou no horário e reunir evidências do incidente #{}.", a.fluxo, a.incidente),
@@ -955,5 +956,5 @@ pub(crate) async fn passo_github(cli: &Client, org: Org, c: &Contexto, d: &Deps<
             evid.push((format!("deploy {sha} em {amb} · {}", tempo::curto(quando)), Some(format!("github:{repo}:deployments:{sha}"))));
         }
     }
-    Ok(Saida { estado: "ok", resultado: format!("{} deploys na janela ({} lidos) em {repo}", evid.len(), lista.len()), credencial: Some(cred.id), evidencias: evid, achados: vec![] })
+    Ok(Saida { estado: "ok", resultado: format!("{} na janela ({} lidos) em {repo}", plural(evid.len(), "deploy", "deploys"), plural(lista.len(), "deploy", "deploys")), credencial: Some(cred.id), evidencias: evid, achados: vec![] })
 }

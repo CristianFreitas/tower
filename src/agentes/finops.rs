@@ -89,18 +89,18 @@ async fn por_fluxo(cli: &Client, org: Org, c: &Contexto) -> Result<Saida, Falha>
         )
         .await
         .map_err(|x| banco(e(x)))?;
-    let mut s = Saida::ok(format!("{} de execução em {n} execuções neste mês; os 5 que mais consomem somam {}", horas(total), horas(rs.iter().map(|r| r.get::<_, f64>(1)).sum())));
+    let mut s = Saida::ok(format!("{} de execução em {} neste mês; os 5 que mais consomem somam {}", horas(total), plural(n, "execução", "execuções"), horas(rs.iter().map(|r| r.get::<_, f64>(1)).sum())));
     let mut linhas = Vec::new();
     for (i, r) in rs.iter().enumerate() {
         let (f, t, q): (String, f64, i64) = (r.get(0), r.get(1), r.get(2));
         let pct = if total > 0.0 { t / total * 100.0 } else { 0.0 };
-        linhas.push(format!("{}. {f}: {} em {q} execuções ({pct:.0}% do total)", i + 1, horas(t)));
-        s.evidencias.push((format!("{f} · {} no mês · {q} execuções", horas(t)), Some(format!("fluxo:{f}"))));
+        linhas.push(format!("{}. {f}: {} em {} ({pct:.0}% do total)", i + 1, horas(t), plural(q, "execução", "execuções")));
+        s.evidencias.push((format!("{f} · {} no mês · {}", horas(t), plural(q, "execução", "execuções")), Some(format!("fluxo:{f}"))));
     }
     if !linhas.is_empty() {
         s.achados.push(NovoAchado {
             gravidade: "info",
-            titulo: format!("Os {} fluxos que mais consomem tempo neste mês", linhas.len()),
+            titulo: if linhas.len() == 1 { "O fluxo que mais consome tempo neste mês".to_string() } else { format!("Os {} fluxos que mais consomem tempo neste mês", linhas.len()) },
             detalhe: linhas.join("\n"),
             fluxo: rs.first().map(|r| r.get(0)),
             chave: "top5".into(),
@@ -164,7 +164,7 @@ async fn custo_ia(cli: &Client, org: Org, c: &Contexto) -> Result<Saida, Falha> 
             )
             .await
             .map_err(|x| banco(e(x)))?;
-        s = Saida::ok(format!("{} e {} tokens em {n} execuções que informaram", usd(custo), milhar(tokens)));
+        s = Saida::ok(format!("{} e {} tokens em {} que informaram", usd(custo), milhar(tokens), plural(n, "execução", "execuções")));
         let linhas: Vec<String> = top.iter().map(|r| format!("{}: {} e {} tokens", r.get::<_, String>(0), usd(r.get(1)), milhar(r.get(2)))).collect();
         for (i, l) in linhas.iter().enumerate() {
             s.evidencias.push((l.clone(), Some(format!("custo:{i}"))));
@@ -172,7 +172,7 @@ async fn custo_ia(cli: &Client, org: Org, c: &Contexto) -> Result<Saida, Falha> 
         s.achados.push(NovoAchado {
             gravidade: "info",
             titulo: format!("Custo de IA no mês: {} e {} tokens", usd(custo), milhar(tokens)),
-            detalhe: format!("Informado por {n} execuções. Maiores: {}. Custo dos agentes da Tower: US$ 0,00 (sem IA).", linhas.join("; ")),
+            detalhe: format!("Informado por {}. Maiores: {}. Custo dos agentes da Tower: US$ 0,00 (sem IA).", plural(n, "execução", "execuções"), linhas.join("; ")),
             fluxo: top.first().map(|r| r.get(0)),
             chave: "custo_ia".into(),
         });
@@ -192,10 +192,10 @@ async fn tower(cli: &Client, org: Org, c: &Contexto) -> Result<Saida, Falha> {
         .map_err(|x| banco(e(x)))?
         .get(0);
     let intervalo = if ciclos > 0 { format!("um a cada {}", horas(86400.0 / ciclos as f64)) } else { "nenhum".into() };
-    let mut s = Saida::ok(format!("{ciclos} ciclos de verificação em 24 h ({intervalo}); {recebidas} execuções recebidas desta organização"));
+    let mut s = Saida::ok(format!("{} de verificação em 24 h ({intervalo}); {} desta organização", plural(ciclos, "ciclo", "ciclos"), plural(recebidas, "execução recebida", "execuções recebidas")));
     s.achados.push(NovoAchado {
         gravidade: "info",
-        titulo: format!("Uso da Tower: {ciclos} ciclos de verificação por dia"),
+        titulo: format!("Uso da Tower: {} de verificação por dia", plural(ciclos, "ciclo", "ciclos")),
         detalhe: format!("Ciclos nas últimas 24 h: {ciclos} ({intervalo}). Execuções recebidas desta organização: {recebidas}. Cada ciclo e cada execução gravada acordam o banco, que é o que consome a cota."),
         fluxo: None,
         chave: "tower".into(),
@@ -203,7 +203,7 @@ async fn tower(cli: &Client, org: Org, c: &Contexto) -> Result<Saida, Falha> {
     if ciclos > CICLOS_MAX_24H {
         s.achados.push(NovoAchado {
             gravidade: "media",
-            titulo: format!("A verificação roda demais: {ciclos} ciclos em 24 h"),
+            titulo: format!("A verificação roda demais: {} em 24 h", plural(ciclos, "ciclo", "ciclos")),
             detalhe: format!("Mais de um ciclo a cada 5 minutos ({ciclos} em 24 h, {intervalo}). Foi o padrão \"a cada minuto\" que esgotou a cota do banco gratuito (Neon) em 20/12. Volte o agendamento para a cada 15 minutos ou mais."),
             fluxo: None,
             chave: "tower_ciclos".into(),

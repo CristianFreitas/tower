@@ -90,8 +90,8 @@ async fn tokens(cli: &Client, org: Org, c: &Contexto) -> Result<Saida, Falha> {
         let parado = c.agora - ref_uso > Duration::days(TOKEN_SEM_USO_D);
         if parado {
             motivos.push(match uso {
-                Some(u) => format!("sem uso há {} dias (último uso em {})", dias(u, c.agora), dia_hora(u)),
-                None => format!("nunca usado, criado há {} dias", dias(criado, c.agora)),
+                Some(u) => format!("sem uso há {} (último uso em {})", plural(dias(u, c.agora), "dia", "dias"), dia_hora(u)),
+                None => format!("nunca usado, criado há {}", plural(dias(criado, c.agora), "dia", "dias")),
             });
         }
         if exp.is_none() {
@@ -116,7 +116,7 @@ async fn tokens(cli: &Client, org: Org, c: &Contexto) -> Result<Saida, Falha> {
             s.evidencias.push((format!("token {nome} · escopos {}", escopos.join(", ")), Some(format!("token:{id}"))));
         }
     }
-    s.resultado = format!("{} tokens ativos; {com_achado} merecem revisão", rs.len());
+    s.resultado = format!("{} ativos; {com_achado} {} revisão", plural(rs.len(), "token", "tokens"), if com_achado == 1 { "merece" } else { "merecem" });
     Ok(s)
 }
 
@@ -137,10 +137,10 @@ async fn credenciais(cli: &Client, org: Org, c: &Contexto) -> Result<Saida, Falh
         let mut grav = "baixa";
         if let Some(x) = exp {
             if x <= c.agora {
-                motivos.push(format!("vencida há {} dias", dias(x, c.agora)));
+                motivos.push(format!("vencida há {}", plural(dias(x, c.agora), "dia", "dias")));
                 grav = "media";
             } else if x <= c.agora + Duration::days(CRED_VENCE_D) {
-                motivos.push(format!("vence em {} dias ({})", dias(c.agora, x), dia_hora(x)));
+                motivos.push(format!("vence em {} ({})", plural(dias(c.agora, x), "dia", "dias"), dia_hora(x)));
                 grav = "media";
             }
         }
@@ -163,7 +163,7 @@ async fn credenciais(cli: &Client, org: Org, c: &Contexto) -> Result<Saida, Falh
             chave: format!("cred:{id}"),
         });
     }
-    s.resultado = format!("{} credenciais no cofre; {n} merecem revisão", rs.len());
+    s.resultado = format!("{} no cofre; {n} {} revisão", plural(rs.len(), "credencial", "credenciais"), if n == 1 { "merece" } else { "merecem" });
     Ok(s)
 }
 
@@ -172,7 +172,7 @@ async fn nao_oficiais(cli: &Client, org: Org, _c: &Contexto) -> Result<Saida, Fa
         .query("SELECT id, nome, agentes FROM credenciais WHERE org_id = $1 AND revogado_em IS NULL AND tipo = 'whatsapp_web' ORDER BY id", &[&org.0])
         .await
         .map_err(|x| banco(e(x)))?;
-    let mut s = Saida::ok(if rs.is_empty() { "nenhuma conexão não oficial registrada".into() } else { format!("{} conexão(ões) não oficial(is) registrada(s)", rs.len()) });
+    let mut s = Saida::ok(if rs.is_empty() { "nenhuma conexão não oficial registrada".into() } else { if rs.len() == 1 { "1 conexão não oficial registrada".to_string() } else { format!("{} conexões não oficiais registradas", rs.len()) } });
     for r in &rs {
         let (id, nome, agentes): (i64, String, Vec<String>) = (r.get(0), r.get(1), r.get(2));
         s.achados.push(NovoAchado {
@@ -212,8 +212,8 @@ async fn acessos(cli: &Client, org: Org, c: &Contexto) -> Result<Saida, Falha> {
         let n = *n;
         s.achados.push(NovoAchado {
             gravidade: if n >= 10 { "alta" } else { "media" },
-            titulo: format!("{n} logins falhos vindos de {m} em 24 h"),
-            detalhe: format!("O mesmo endereço errou a senha de membros desta organização {n} vezes nas últimas 24 h (o painel bloqueia com 10 em 15 minutos). Se não for alguém da equipe, é tentativa de adivinhar senha."),
+            titulo: format!("{} vindos de {m} em 24 h", plural(n, "login falho", "logins falhos")),
+            detalhe: format!("O mesmo endereço errou a senha de membros desta organização {} nas últimas 24 h (o painel bloqueia com 10 em 15 minutos). Se não for alguém da equipe, é tentativa de adivinhar senha.", plural(n, "vez", "vezes")),
             fluxo: None,
             chave: format!("login:{m}"),
         });
@@ -227,7 +227,7 @@ async fn acessos(cli: &Client, org: Org, c: &Contexto) -> Result<Saida, Falha> {
         s.achados.push(NovoAchado {
             gravidade: "baixa",
             titulo: "A organização tem um único dono".into(),
-            detalhe: format!("Só uma pessoa gere tokens, conexões e membros ({membros} membro(s) no total). Se ela perder o acesso, ninguém recupera. Promova um segundo dono."),
+            detalhe: format!("Só uma pessoa gere tokens, conexões e membros ({} no total). Se ela perder o acesso, ninguém recupera. Promova um segundo dono.", plural(membros, "membro", "membros")),
             fluxo: None,
             chave: "um_dono".into(),
         });
@@ -246,13 +246,13 @@ async fn acessos(cli: &Client, org: Org, c: &Contexto) -> Result<Saida, Falha> {
         let m = mascarar_email(&email);
         s.achados.push(NovoAchado {
             gravidade: "baixa",
-            titulo: format!("Membro {m} sem login há {} dias", dias(ultimo, c.agora)),
+            titulo: format!("Membro {m} sem login há {}", plural(dias(ultimo, c.agora), "dia", "dias")),
             detalhe: format!("O último login foi em {}. Conta parada é porta aberta: remova o membro se saiu da equipe.", dia_hora(ultimo)),
             fluxo: None,
             chave: format!("inativo:{uid}"),
         });
     }
-    s.resultado = format!("{} IP(s) com mais de {LOGIN_MAX_24H} falhas em 24 h; {donos} dono(s) em {membros} membro(s); {} membro(s) sem login há {MEMBRO_SEM_LOGIN_D} dias", por_ip.len(), rs.len());
+    s.resultado = format!("{} com mais de {LOGIN_MAX_24H} falhas em 24 h; {} em {}; {} sem login há {MEMBRO_SEM_LOGIN_D} dias", plural(por_ip.len(), "IP", "IPs"), plural(donos, "dono", "donos"), plural(membros, "membro", "membros"), plural(rs.len(), "membro", "membros"));
     Ok(s)
 }
 
@@ -266,12 +266,12 @@ async fn negadas(cli: &Client, org: Org, c: &Contexto) -> Result<Saida, Falha> {
         .await
         .map_err(|x| banco(e(x)))?;
     let total: i64 = rs.iter().map(|r| r.get::<_, i64>(1)).sum();
-    let mut s = Saida::ok(format!("{total} chamadas negadas em 24 h, de {} agente(s)", rs.len()));
+    let mut s = Saida::ok(format!("{} em 24 h, de {}", plural(total, "chamada negada", "chamadas negadas"), plural(rs.len(), "agente", "agentes")));
     for r in &rs {
         let (agente, n, ferramentas): (String, i64, Vec<String>) = (r.get(0), r.get(1), r.get(2));
         s.achados.push(NovoAchado {
             gravidade: if n >= 10 { "alta" } else { "media" },
-            titulo: format!("{agente}: {n} chamadas de ferramenta negadas em 24 h"),
+            titulo: format!("{agente}: {} em 24 h", plural(n, "chamada de ferramenta negada", "chamadas de ferramenta negadas")),
             detalhe: format!("Ferramentas: {}. Chamada negada é o agente tentando algo que a credencial, o escopo ou a liberação não permite. Veja a trilha em Conexões.", ferramentas.join(", ")),
             fluxo: None,
             chave: format!("negadas:{agente}"),

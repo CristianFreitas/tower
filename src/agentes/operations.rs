@@ -105,8 +105,8 @@ async fn duracao(cli: &Client, org: Org, c: &Contexto) -> Result<Saida, Falha> {
                 gravidade: if x >= 3.0 { "alta" } else { "media" },
                 titulo: format!("{} ficou mais lento: p90 de {} para {}", d.fluxo, dh(d.p90_30), dh(d.p90_7)),
                 detalhe: format!(
-                    "Nos últimos 7 dias o p50 é {} e o p90 é {} ({} execuções); nos 30 dias anteriores o p90 era {} ({} execuções), {:.1}x mais.",
-                    dh(d.p50_7), dh(d.p90_7), d.n7, dh(d.p90_30), d.n30, x
+                    "Nos últimos 7 dias o p50 é {} e o p90 é {} ({}); nos 30 dias anteriores o p90 era {} ({}), {:.1}x mais.",
+                    dh(d.p50_7), dh(d.p90_7), plural(d.n7, "execução", "execuções"), dh(d.p90_30), plural(d.n30, "execução", "execuções"), x
                 ),
                 fluxo: Some(d.fluxo.clone()),
                 chave: format!("duracao:{}", d.fluxo),
@@ -114,7 +114,7 @@ async fn duracao(cli: &Client, org: Org, c: &Contexto) -> Result<Saida, Falha> {
         }
         let _ = d.p50_30;
     }
-    s.resultado = format!("{} fluxos medidos (pelo menos {MIN_AMOSTRA} execuções em cada janela), {acima} com p90 acima do normal; {} sem amostra suficiente", medidos, v.len() as i64 - medidos);
+    s.resultado = format!("{} (pelo menos {MIN_AMOSTRA} execuções em cada janela), {acima} com p90 acima do normal; {} sem amostra suficiente", plural(medidos, "fluxo medido", "fluxos medidos"), v.len() as i64 - medidos);
     Ok(s)
 }
 
@@ -155,9 +155,9 @@ async fn rodando(cli: &Client, org: Org, c: &Contexto, parada: bool) -> Result<S
         }
     }
     s.resultado = if parada {
-        format!("{} execuções rodando; {n} há mais de {:.0}x o p90 normal", rs.len(), PARADA_X)
+        format!("{} rodando; {n} há mais de {:.0}x o p90 normal", plural(rs.len(), "execução", "execuções"), PARADA_X)
     } else {
-        format!("{} execuções rodando; {n} além do p90 normal", rs.len())
+        format!("{} rodando; {n} além do p90 normal", plural(rs.len(), "execução", "execuções"))
     };
     Ok(s)
 }
@@ -232,7 +232,7 @@ async fn colisoes(cli: &Client, org: Org, c: &Contexto) -> Result<Saida, Falha> 
     }
     cand.sort_by(|x, y| y.0.cmp(&x.0).then_with(|| x.1.chave.cmp(&y.1.chave)));
     s.achados.extend(cand.into_iter().take(COLISAO_MAX_ACHADOS).map(|x| x.1));
-    s.resultado = format!("{} fluxos com agenda; {col} colisões no mesmo projeto, {inv} com duração que invade o próximo disparo", lista.len());
+    s.resultado = format!("{} com agenda; {} no mesmo projeto, {inv} com duração que invade o próximo disparo", plural(lista.len(), "fluxo", "fluxos"), plural(col, "colisão", "colisões"));
     Ok(s)
 }
 
@@ -245,12 +245,12 @@ async fn atrasos(cli: &Client, org: Org, c: &Contexto) -> Result<Saida, Falha> {
         )
         .await
         .map_err(|x| banco(e(x)))?;
-    let mut s = Saida::ok(format!("{} fluxos com 2 ou mais atrasos em 7 dias", rs.len()));
+    let mut s = Saida::ok(format!("{} com 2 ou mais atrasos em 7 dias", plural(rs.len(), "fluxo", "fluxos")));
     for r in &rs {
         let (fluxo, n, ultimo): (String, i64, DateTime<Utc>) = (r.get(0), r.get(1), r.get(2));
         s.achados.push(NovoAchado {
             gravidade: if n >= 4 { "alta" } else { "media" },
-            titulo: format!("{fluxo} atrasou {n} vezes em 7 dias"),
+            titulo: format!("{fluxo} atrasou {} em 7 dias", plural(n, "vez", "vezes")),
             detalhe: format!("O último atraso foi em {}. Atraso repetido costuma ser agenda apertada, máquina parada ou job que morre sem avisar.", dia_hora(ultimo)),
             fluxo: Some(fluxo.clone()),
             chave: format!("atrasos:{fluxo}"),

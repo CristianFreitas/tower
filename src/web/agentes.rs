@@ -469,7 +469,7 @@ pub(super) async fn agente_pagina(State(st): S, p: Painel, Path(slug): Path<Stri
             div class="ag-ocioso" {
                 (selo_estado("sucesso", "sucesso", "Ocioso"))
                 @if let Some(x) = escolhida {
-                    p { b { "Última execução" } br; (quando(x.terminada_em.unwrap_or(x.iniciada_em), agora)) " · " (x.objetivo) " · " (x.evidencias.len()) " evidências · US$ 0,00 (sem IA)" }
+                    p { b { "Última execução" } br; (quando(x.terminada_em.unwrap_or(x.iniciada_em), agora)) " · " (x.objetivo) " · " (ag::plural(x.evidencias.len(), "evidência", "evidências")) " · US$ 0,00 (sem IA)" }
                     p { a href=(format!("/agentes/{slug}?execucao={}", x.id)) { "Ver última execução" } }
                 } @else if periodico { p { "Nenhuma execução ainda. O agente roda na próxima verificação, ou agora em Rodar agora." } }
                 @else { p { "Nenhuma execução ainda. O agente roda quando um incidente abre." } }

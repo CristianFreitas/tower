@@ -156,7 +156,7 @@ fn passo_mudancas(m: &[Mudanca], c: &Contexto) -> Saida {
     let mut s = Saida::ok(if m.is_empty() {
         format!("nenhuma mudança registrada no projeto {} nas {JANELA_MUDANCAS_H} h antes de {}", c.projeto, dia_hora(c.evento_em))
     } else {
-        format!("{} mudanças no projeto {} nas {JANELA_MUDANCAS_H} h antes de {}", m.len(), c.projeto, dia_hora(c.evento_em))
+        format!("{} no projeto {} nas {JANELA_MUDANCAS_H} h antes de {}", plural(m.len(), "mudança", "mudanças"), c.projeto, dia_hora(c.evento_em))
     });
     s.evidencias = m.iter().take(5).map(|x| (format!("commit {} · {} · {}", x.sha, x.mensagem, dia_hora(x.em)), Some(format!("mudanca:{}:{}", x.projeto, x.sha)))).collect();
     s
@@ -244,7 +244,7 @@ async fn passo_falha(cli: &Client, org: Org, ordem: i32, c: &Contexto) -> Result
         3 => Ok(Saida::ok(comparacao(&fatos_falha(cli, org, c).await?))),
         4 => {
             let (f7, f30) = contar_execucoes(cli, org, &c.fluxo, "falha", c.agora).await?;
-            Ok(Saida::ok(format!("{f7} falhas em 7 dias e {f30} em 30 dias")))
+            Ok(Saida::ok(format!("{} em 7 dias e {f30} em 30 dias", plural(f7, "falha", "falhas"))))
         }
         5 => Ok(passo_mudancas(&mudancas_da_janela(cli, org, c).await?, c)),
         6 => {
@@ -265,14 +265,14 @@ fn analise_falha(c: &Contexto, k: &Contrato, f: &FatosFalha) -> Saida {
         None => t.push_str(" O log final não tem linha de erro reconhecível."),
     }
     t.push_str(&format!("\nComparação com o último sucesso: {}.", comparacao(f)));
-    t.push_str(&format!("\nRecorrência: {} falhas em 7 dias e {} em 30 dias.", f.f7, f.f30));
+    t.push_str(&format!("\nRecorrência: {} em 7 dias e {} em 30 dias.", plural(f.f7, "falha", "falhas"), f.f30));
     t.push_str("\nHipóteses (baixa confiança): ");
     if f.mudancas.is_empty() {
         t.push_str(&format!("nenhuma mudança de código registrada no projeto {} nas {JANELA_MUDANCAS_H} h antes da falha; não há hipótese de mudança.", c.projeto));
     } else {
         t.push_str(&format!(
-            "houve {} mudança(s) de código no projeto {} nas {JANELA_MUDANCAS_H} h antes da falha ({}). A coincidência de horário pode ter relação com a falha, mas não está comprovada e não é a causa.",
-            f.mudancas.len(),
+            "houve {} de código no projeto {} nas {JANELA_MUDANCAS_H} h antes da falha ({}). A coincidência de horário pode ter relação com a falha, mas não está comprovada e não é a causa.",
+            plural(f.mudancas.len(), "mudança", "mudanças"),
             c.projeto,
             texto_mudancas(&f.mudancas)
         ));
@@ -283,7 +283,7 @@ fn analise_falha(c: &Contexto, k: &Contrato, f: &FatosFalha) -> Saida {
         Some(er) => format!("{} falhou: {}", c.fluxo, er.chars().take(120).collect::<String>()),
         None => format!("{} falhou", c.fluxo),
     };
-    let detalhe = if recorrente { format!("Recorrente: {} falhas em 7 dias. {}", f.f7, t.lines().next().unwrap_or("")) } else { t.lines().next().unwrap_or("").to_string() };
+    let detalhe = if recorrente { format!("Recorrente: {} em 7 dias. {}", plural(f.f7, "falha", "falhas"), t.lines().next().unwrap_or("")) } else { t.lines().next().unwrap_or("").to_string() };
     let _ = k;
     let mut s = Saida::ok(t);
     s.achados.push(NovoAchado { gravidade: if recorrente { "alta" } else { "media" }, titulo, detalhe, fluxo: Some(c.fluxo.clone()), chave: format!("incidente:{}", c.incidente) });
@@ -327,9 +327,9 @@ async fn fatos_atraso(cli: &Client, org: Org, c: &Contexto) -> Result<FatosAtras
 
 fn texto_sinais(f: &FatosAtraso) -> String {
     if f.outros_batimentos > 0 {
-        format!("agente local vivo: {} outros fluxos mandaram batimento nos últimos {SINAL_VIVO_MIN} min (e {} execuções começaram na última hora)", f.outros_batimentos, f.outras_execucoes)
+        format!("agente local vivo: {} nos últimos {SINAL_VIVO_MIN} min (e {} na última hora)", if f.outros_batimentos == 1 { "1 outro fluxo mandou batimento".to_string() } else { format!("{} outros fluxos mandaram batimento", f.outros_batimentos) }, if f.outras_execucoes == 1 { "1 execução começou".to_string() } else { format!("{} execuções começaram", f.outras_execucoes) })
     } else {
-        format!("nenhum outro fluxo mandou batimento nos últimos {SINAL_VIVO_MIN} min ({} execuções começaram na última hora)", f.outras_execucoes)
+        format!("nenhum outro fluxo mandou batimento nos últimos {SINAL_VIVO_MIN} min ({} na última hora)", if f.outras_execucoes == 1 { "1 execução começou".to_string() } else { format!("{} execuções começaram", f.outras_execucoes) })
     }
 }
 
@@ -354,7 +354,7 @@ async fn passo_atraso(cli: &Client, org: Org, ordem: i32, c: &Contexto) -> Resul
         }
         4 => {
             let (a7, a30) = contar_incidentes(cli, org, &c.fluxo, "atrasado", c.agora).await?;
-            Ok(Saida::ok(format!("{a7} atrasos em 7 dias e {a30} em 30 dias")))
+            Ok(Saida::ok(format!("{} em 7 dias e {a30} em 30 dias", plural(a7, "atraso", "atrasos"))))
         }
         5 => Ok(passo_mudancas(&mudancas_da_janela(cli, org, c).await?, c)),
         6 => {
@@ -375,7 +375,7 @@ fn analise_atraso(c: &Contexto, k: &Contrato, f: &FatosAtraso) -> Saida {
         f.ultimo_sinal.map(dia_hora).unwrap_or_else(|| "inexistente".into()),
         texto_sinais(f)
     );
-    t.push_str(&format!("\nRecorrência: {} atrasos em 7 dias e {} em 30 dias.", f.a7, f.a30));
+    t.push_str(&format!("\nRecorrência: {} em 7 dias e {} em 30 dias.", plural(f.a7, "atraso", "atrasos"), f.a30));
     t.push_str("\nHipóteses (baixa confiança): ");
     let parada = f.outros_batimentos == 0;
     if parada {
@@ -384,7 +384,7 @@ fn analise_atraso(c: &Contexto, k: &Contrato, f: &FatosAtraso) -> Saida {
         t.push_str("o agente local está mandando sinal, então o provável é que só este job não rodou (cron, comando ou permissão); não está comprovado.");
     }
     if !f.mudancas.is_empty() {
-        t.push_str(&format!(" Houve {} mudança(s) de código no projeto {} nas {JANELA_MUDANCAS_H} h antes ({}); coincidência de horário, não causa.", f.mudancas.len(), c.projeto, texto_mudancas(&f.mudancas)));
+        t.push_str(&format!(" Houve {} de código no projeto {} nas {JANELA_MUDANCAS_H} h antes ({}); coincidência de horário, não causa.", plural(f.mudancas.len(), "mudança", "mudanças"), c.projeto, texto_mudancas(&f.mudancas)));
     }
     t.push_str("\nIncertezas: a Tower só vê execuções e batimentos enviados pelo agente local; um job que rodou mas não foi lido pelo agente parece atrasado.");
     let titulo = if parada { format!("{} atrasado e sem sinal de outros fluxos (máquina ou agente parado?)", c.fluxo) } else { format!("{} atrasado: o job não rodou, o agente local está vivo", c.fluxo) };
@@ -455,13 +455,13 @@ async fn passo_parcial(cli: &Client, org: Org, exec: i64, ordem: i32, c: &Contex
             }))
         }
         2 => Ok(Saida {
-            evidencias: vec![(format!("lote {} · {} itens esperados · aberto {}", c.lote, c.esperado, hora(c.aberto_em)), Some(format!("lote:{}:{}", c.fluxo, c.lote)))],
-            ..pronto(format!("{} IDs esperados no lote {} · janela até {}", c.esperado, c.lote, hora(c.janela_ate)))
+            evidencias: vec![(format!("lote {} · {} · aberto {}", c.lote, plural(c.esperado, "item esperado", "itens esperados"), hora(c.aberto_em)), Some(format!("lote:{}:{}", c.fluxo, c.lote)))],
+            ..pronto(format!("{} no lote {} · janela até {}", plural(c.esperado, "ID esperado", "IDs esperados"), c.lote, hora(c.janela_ate)))
         }),
         3 => {
             let n = contar(cli, org, c).await.map_err(banco)?;
             Ok(Saida {
-                evidencias: vec![(format!("{} confirmações · janela até {}", n.confirmados, hora(c.janela_ate)), Some(format!("confirmacoes:{}:{}", c.fluxo, c.lote)))],
+                evidencias: vec![(format!("{} · janela até {}", plural(n.confirmados, "confirmação", "confirmações"), hora(c.janela_ate)), Some(format!("confirmacoes:{}:{}", c.fluxo, c.lote)))],
                 ..pronto(format!("{} confirmados ({} dentro da janela)", n.confirmados, n.na_janela))
             })
         }
@@ -469,7 +469,7 @@ async fn passo_parcial(cli: &Client, org: Org, exec: i64, ordem: i32, c: &Contex
             let n = contar(cli, org, c).await.map_err(banco)?;
             let lista = if n.faltantes.is_empty() { String::new() } else { format!(": {}", n.faltantes.join(", ")) };
             Ok(Saida {
-                evidencias: if n.faltam > 0 { vec![(format!("{} itens sem confirmação (hashes curtos)", n.faltam), Some(format!("incidente:{}", c.incidente)))] } else { vec![] },
+                evidencias: if n.faltam > 0 { vec![(format!("{} (hashes curtos)", plural(n.faltam, "item sem confirmação", "itens sem confirmação")), Some(format!("incidente:{}", c.incidente)))] } else { vec![] },
                 ..pronto(format!("{} ausentes{lista}", n.faltam))
             })
         }
@@ -489,8 +489,8 @@ async fn passo_parcial(cli: &Client, org: Org, exec: i64, ordem: i32, c: &Contex
                 .map_err(|x| banco(e(x)))?
                 .map(|r| (r.get(0), r.get(1)));
             let mut t = format!(
-                "Fatos: o lote {} de {} esperava {} itens. {} foram confirmados e {} de {} itens seguem sem confirmação (janela encerrada às {}, {} confirmados dentro dela).",
-                c.lote, c.fluxo, c.esperado, n.confirmados, n.faltam, c.esperado, hora(c.janela_ate), n.na_janela
+                "Fatos: o lote {} de {} esperava {}. {} e {} de {} {} sem confirmação (janela encerrada às {}, {} dentro dela).",
+                c.lote, c.fluxo, plural(c.esperado, "item", "itens"), if n.confirmados == 1 { "1 foi confirmado".to_string() } else { format!("{} foram confirmados", n.confirmados) }, n.faltam, c.esperado, if n.faltam == 1 { "item segue" } else { "itens seguem" }, hora(c.janela_ate), if n.na_janela == 1 { "1 confirmado".to_string() } else { format!("{} confirmados", n.na_janela) }
             );
             if !n.faltantes.is_empty() {
                 t.push_str(&format!("\nItens sem confirmação (8 primeiros caracteres do hash): {}.", n.faltantes.join(", ")));
