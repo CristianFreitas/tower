@@ -34,6 +34,10 @@ Corpo:
   uma no log inteiro (não só nas últimas 200 linhas), ignora valor inválido ou negativo e envia só os campos que achou. Reenviar a mesma
   execução sem os campos não apaga o que já foi gravado. O FinOps soma por mês e por fluxo; sem o dado, mostra "nenhum fluxo informa".
   Valor fora da faixa (teto `MAX_CUSTO_USD` = 1.000.000 e `MAX_TOKENS` = 10^12, o mesmo no painel e no agente): o agente local não envia o campo e, se chegar à API, o painel grava NULL nesse campo e aceita o resto do lote.
+- tempo por passo (opcional, raio-x de `/execucoes/{id}`): o comando imprime no log, no começo de cada etapa, uma linha
+  `TOWER_PASSO=<nome> <horário RFC 3339>` (ex.: `echo "TOWER_PASSO=baixar $(date -Iseconds)"`; nome sem espaço, até 60 caracteres). O painel lê os pares
+  na ordem em que aparecem no log final (as últimas 200 linhas): cada passo dura até o início do seguinte e o último, até o fim da execução.
+  Linha sem nome ou com horário inválido é ignorada. Sem essas linhas, a seção mostra como ativar. Nada é executado pelo painel.
 - batimentos: atualiza ultimo_batimento do fluxo (fluxos sem marcador de execução).
 - mudancas: commits recentes do diretório do fluxo, lidos pelo agente com `git -C <dir> log --since=30.days --no-merges`
   (diretório do `cd <dir>` do `comando`; sem `cd`, o do `log_glob` subindo até achar `.git`). Só projeto, `sha` (7 caracteres),

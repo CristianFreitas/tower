@@ -11,7 +11,7 @@ async fn main() {
     if let Err(m) = &cfg {
         eprintln!("aviso: {m}");
     }
-    let porta = std::env::var("TOWER_DEV_PORTA").ok().and_then(|p| p.parse::<u16>().ok()).unwrap_or(8787);
+    let porta = ["TOWER_DEV_PORTA", "TOWER_PORTA"].iter().find_map(|v| std::env::var(v).ok().and_then(|p| p.parse::<u16>().ok())).unwrap_or(8787);
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", porta)).await.expect("porta do servidor dev");
     println!("Tower em http://127.0.0.1:{porta}");
     axum::serve(listener, router(Estado::novo(cfg))).await.expect("servidor");
