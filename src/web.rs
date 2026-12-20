@@ -99,6 +99,7 @@ pub fn router(estado: Arc<Estado>) -> Router {
         .route("/auditoria", get(auditoria_pagina))
         .route("/fluxos/{slug}", get(fluxo_pagina))
         .route("/fluxos/{slug}/pausar", post(pausar))
+        .route("/fluxos/{slug}/orcamento", post(fluxo_painel::salvar_orcamento))
         .route("/fluxos/{slug}/rodar", get(rodar_confirma).post(rodar))
         .route("/fluxos/{slug}/notas", post(notas))
         .route("/execucoes/{id}", get(execucao_pagina))
@@ -572,6 +573,7 @@ macro_rules! tenta {
 
 mod agentes;
 mod conexoes;
+mod fluxo_painel;
 mod operacao;
 
 // ---------- login ----------
@@ -708,6 +710,7 @@ fn texto_aviso(c: &str) -> Option<&'static str> {
         "rodar_ja" => Some("Já existe um comando pendente para este fluxo."),
         "pausa" => Some("Estado de pausa alterado; o agente aplica no próximo ciclo."),
         "notas" => Some("Notas salvas."),
+        "orcamento" => Some("Orçamento salvo."),
         _ => None,
     }
 }
@@ -724,6 +727,8 @@ async fn fluxo_pagina(State(st): S, p: Painel, Path(slug): Path<String>, Query(q
     let pendente = tenta!(dados::comando_pendente(&cli, p.org(), &slug).await);
     let num = tenta!(dados::numeros_30d(&cli, p.org(), &slug).await);
     let agora = Utc::now();
+    let canario = tenta!(fluxo_painel::estado_canario(&cli, p.org(), &f).await);
+    let uso = tenta!(fluxo_painel::uso_do_fluxo(&cli, p.org(), &slug, agora).await);
     let dias: Vec<(String, Option<f64>)> = dados::ultimos_30_dias(agora)
         .into_iter()
         .map(|d| {
@@ -810,6 +815,7 @@ async fn fluxo_pagina(State(st): S, p: Painel, Path(slug): Path<String>, Query(q
                 (legenda(&[("s-sucesso", "90% ou mais"), ("s-rodando", "60% a 89%"), ("s-falha", "abaixo de 60%"), ("s-pulada", "sem execução")]))
             }
         }
+        (fluxo_painel::paineis(&f, p.info.papel >= Papel::Operador, uso.as_ref(), &canario, &base))
         h2 id="execucoes" style="margin:22px 0 10px" { "Linha do tempo das execuções" }
         div class="painel" {
             @if execs.is_empty() { p class="mudo" { "Sem execuções." } }

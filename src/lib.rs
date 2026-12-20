@@ -5,6 +5,7 @@ pub mod agentes;
 pub mod alertas;
 pub mod auth;
 pub mod canario;
+pub mod orcamento;
 pub mod conciliacao;
 pub mod cofre;
 pub mod config;

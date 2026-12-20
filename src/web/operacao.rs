@@ -21,6 +21,7 @@ fn classificar<'a>(r: &'a dados::ResumoFluxo, incs: &'a [conciliacao::IncidenteL
     let mut l = Linha { r, grupo: 2, peso: 0, chave: "ok", classe: "sucesso", forma: "sucesso", rotulo: "OK".into(), desde: None, inc };
     let falhou = r.ultimo_status.as_deref() == Some("falha");
     let parcial = inc.filter(|i| i.lote.is_some());
+    let canario = incs.iter().find(|i| i.fluxo == r.fluxo.slug && i.tipo == "canario");
     if r.fluxo.pausado {
         (l.chave, l.classe, l.forma, l.rotulo) = ("pausado", "pausado", "pausado", "Pausado".into());
     } else if let Some(i) = parcial.filter(|_| !falhou) {
@@ -29,6 +30,11 @@ fn classificar<'a>(r: &'a dados::ResumoFluxo, incs: &'a [conciliacao::IncidenteL
     } else if falhou {
         (l.grupo, l.peso, l.chave, l.classe, l.forma, l.rotulo) = (0, 0, "falhou", "falha", "falha", "Falhou".into());
         l.desde = r.ultimo_inicio;
+    } else if let Some(i) = canario {
+        // Sucesso sem o resultado que o canário declara: logo depois de "Falhou".
+        (l.grupo, l.peso, l.chave, l.classe, l.forma, l.rotulo) = (0, 1, "canario", "parcial", "parcial", "Sucesso sem resultado".into());
+        l.desde = Some(i.aberto_em);
+        l.inc = Some(i);
     } else if atrasado(r, agora) {
         (l.grupo, l.peso, l.chave, l.classe, l.forma, l.rotulo) = (0, 2, "vencido", "atrasado", "atrasado", "Vencido".into());
         l.desde = agenda::anterior(&r.fluxo.agenda, agora);
@@ -66,6 +72,10 @@ fn esperado_observado(l: &Linha, agora: DateTime<Utc>) -> Markup {
                 ("falhou", _) => {
                     span { "Esperado " b { "execução com sucesso" } }
                     span { "Observado " b { "falhou" } @if let Some(d) = r.ultima_duracao { ", em " (svg::formatar_dur(d)) } }
+                }
+                ("canario", _) => {
+                    span { "Esperado " b { "log com " code { (r.fluxo.canario.as_deref().unwrap_or("o resultado do canário").chars().take(60).collect::<String>()) } } }
+                    span { "Observado " b { "sucesso sem o resultado" } @if let Some(d) = r.ultima_duracao { ", em " (svg::formatar_dur(d)) } }
                 }
                 ("vencido", _) => {
                     span { "Esperado " b { (sched) } }
@@ -158,6 +168,7 @@ pub(super) async fn inicio(State(st): S, p: Painel) -> Response {
     let contadores = [
         ("parcial", "parcial", "parcial", "Resultado parcial"),
         ("falhou", "falha", "falha", "Falhou"),
+        ("canario", "parcial", "parcial", "Sucesso sem resultado"),
         ("vencido", "atrasado", "atrasado", "Vencido"),
         ("velho", "velho", "velho", "Dado velho"),
         ("aguardando", "aguardando", "aguardando", "Aguardando"),
@@ -248,6 +259,9 @@ mod testes {
                 notas: String::new(),
                 ultimo_batimento: None,
                 criado_em: a - Duration::days(10),
+                canario: None,
+                orcamento_usd_mes: None,
+                orcamento_min_mes: None,
             },
             ultimo_status: status.map(str::to_string),
             ultimo_inicio: status.map(|_| a - Duration::hours(inicio_h)),
@@ -296,6 +310,20 @@ mod testes {
         assert_eq!(c(&r, &[inc(false)]), (2, 0, "ok"));
         // falha vence o parcial: o agente precisa ver o erro primeiro
         assert_eq!(c(&resumo("", Some("falha"), 1, false), &[inc(true)]), (0, 0, "falhou"));
+    }
+
+    #[test]
+    fn canario_aberto_vira_sucesso_sem_resultado_depois_de_falhou() {
+        let mut ic = inc(false);
+        ic.tipo = "canario".into();
+        let ok = resumo("", Some("sucesso"), 1, false);
+        assert_eq!(c(&ok, &[ic.clone()]), (0, 1, "canario"));
+        // falha vence: o erro aparece primeiro
+        assert_eq!(c(&resumo("", Some("falha"), 1, false), &[ic.clone()]), (0, 0, "falhou"));
+        // pausado fica pausado; outro fluxo não é afetado
+        assert_eq!(c(&resumo("", Some("sucesso"), 1, true), &[ic.clone()]), (2, 0, "pausado"));
+        ic.fluxo = "outro".into();
+        assert_eq!(c(&ok, &[ic]), (2, 0, "ok"));
     }
 
     #[test]

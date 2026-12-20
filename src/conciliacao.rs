@@ -270,6 +270,7 @@ pub async fn notificar_pendentes(cli: &Client, org: Org, notif: &dyn Notificador
 
 // ---------- consultas das telas ----------
 
+#[derive(Clone)]
 pub struct IncidenteLinha {
     pub id: i64,
     pub fluxo: String,

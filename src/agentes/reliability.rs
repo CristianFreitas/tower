@@ -25,6 +25,17 @@ pub const PASSOS_FALHA: [PassoDef; 7] = [
     ("Pedir revisão humana", "tower.pedir_revisao", "só registra"),
 ];
 
+/// Sucesso sem o resultado que o canário do fluxo declara.
+pub const PASSOS_CANARIO: [PassoDef; 7] = [
+    ("Ler o contrato do fluxo e o canário", "tower.ler_contrato", "leitura"),
+    ("Procurar o padrão no log final da execução", "tower.ler_execucao", "leitura, log sem segredos"),
+    ("Comparar com o último sucesso que tinha o resultado", "calculo.local", "leitura, sem IA"),
+    ("Contar os sucessos sem resultado em 7 e 30 dias", "tower.ler_incidentes", "leitura"),
+    ("Procurar mudanças de código nas 24 h antes da execução", "tower.ler_mudancas", "leitura"),
+    ("Escrever a análise", "analise.local", "leitura, sem IA"),
+    ("Pedir revisão humana", "tower.pedir_revisao", "só registra"),
+];
+
 /// Fluxo que não rodou no horário.
 pub const PASSOS_ATRASO: [PassoDef; 7] = [
     ("Ler o contrato do fluxo", "tower.ler_contrato", "leitura"),
@@ -44,6 +55,7 @@ const SINAL_VIVO_MIN: i64 = 30;
 pub(crate) async fn passo(cli: &Client, org: Org, exec: i64, ordem: i32, c: &Contexto, d: &Deps<'_>) -> Result<Saida, Falha> {
     match c.tipo.as_str() {
         "falhou" => passo_falha(cli, org, ordem, c).await,
+        "canario" => passo_canario(cli, org, ordem, c).await,
         "atrasado" => passo_atraso(cli, org, ordem, c).await,
         _ => passo_parcial(cli, org, exec, ordem, c, d).await,
     }
@@ -287,6 +299,112 @@ fn analise_falha(c: &Contexto, k: &Contrato, f: &FatosFalha) -> Saida {
     let _ = k;
     let mut s = Saida::ok(t);
     s.achados.push(NovoAchado { gravidade: if recorrente { "alta" } else { "media" }, titulo, detalhe, fluxo: Some(c.fluxo.clone()), chave: format!("incidente:{}", c.incidente) });
+    s
+}
+
+// ---------- canário: sucesso sem o resultado esperado ----------
+
+struct FatosCanario {
+    padrao: String,
+    exec: Option<ExecInfo>,
+    casa: bool,
+    ultimo_com_padrao: Option<ExecInfo>,
+    c7: i64,
+    c30: i64,
+    mudancas: Vec<Mudanca>,
+}
+
+async fn fatos_canario(cli: &Client, org: Org, c: &Contexto) -> Result<FatosCanario, Falha> {
+    let padrao: String = cli
+        .query_opt("SELECT canario FROM fluxos WHERE org_id = $1 AND slug = $2", &[&org.0, &c.fluxo])
+        .await
+        .map_err(|x| banco(e(x)))?
+        .and_then(|r| r.get::<_, Option<String>>(0))
+        .unwrap_or_default();
+    let exec = match c.execucao_falha {
+        Some(id) => cli.query_opt(&format!("SELECT {COLS_EXEC} FROM execucoes WHERE org_id = $1 AND id = $2"), &[&org.0, &id]).await.map_err(|x| banco(e(x)))?,
+        None => None,
+    }
+    .map(|r| exec_de(&r));
+    let casa = exec.as_ref().is_some_and(|x| crate::canario::casa(&padrao, &x.log));
+    let ate = exec.as_ref().map(|x| x.inicio).unwrap_or(c.evento_em);
+    let anteriores = cli
+        .query(&format!("SELECT {COLS_EXEC} FROM execucoes WHERE org_id = $1 AND fluxo = $2 AND status = 'sucesso' AND inicio < $3 ORDER BY inicio DESC LIMIT 50"), &[&org.0, &c.fluxo, &ate])
+        .await
+        .map_err(|x| banco(e(x)))?;
+    let ultimo_com_padrao = anteriores.iter().map(exec_de).find(|x| crate::canario::casa(&padrao, &x.log));
+    let (c7, c30) = contar_incidentes(cli, org, &c.fluxo, "canario", c.agora).await?;
+    let mudancas = mudancas_da_janela(cli, org, c).await?;
+    Ok(FatosCanario { padrao, exec, casa, ultimo_com_padrao, c7, c30, mudancas })
+}
+
+fn texto_padrao(p: &str) -> String {
+    if p.trim().is_empty() { "o fluxo não declara mais canário".into() } else { format!("padrão esperado `{}`", p.chars().take(crate::canario::MAX_PADRAO).collect::<String>()) }
+}
+
+async fn passo_canario(cli: &Client, org: Org, ordem: i32, c: &Contexto) -> Result<Saida, Falha> {
+    match ordem {
+        1 => {
+            let k = contrato(cli, org, c).await?;
+            let f = fatos_canario(cli, org, c).await?;
+            Ok(Saida::ok(format!("{} · {}", texto_contrato(&k, c), texto_padrao(&f.padrao))))
+        }
+        2 => {
+            let f = fatos_canario(cli, org, c).await?;
+            let Some(x) = &f.exec else { return Ok(Saida::ok("a execução do incidente não foi encontrada".into())) };
+            let mut s = Saida::ok(format!(
+                "execução de {} terminou com sucesso ({}) e o log final {} o padrão ({} bytes de log)",
+                dia_hora(x.inicio),
+                dur(x.duracao()),
+                if f.casa { "tem" } else { "não tem" },
+                x.log.len()
+            ));
+            s.evidencias.push((format!("execução de {} · {}", dia_hora(x.inicio), texto_padrao(&f.padrao)), Some(format!("execucao:{}", x.id))));
+            Ok(s)
+        }
+        3 => {
+            let f = fatos_canario(cli, org, c).await?;
+            Ok(Saida::ok(match &f.ultimo_com_padrao {
+                Some(ok) => format!("último sucesso com o resultado: {} ({}, código de saída {}); log atual com {} bytes contra {}", dia_hora(ok.inicio), dur(ok.duracao()), ok.codigo.map(|c| c.to_string()).unwrap_or_else(|| "sem código".into()), f.exec.as_ref().map(|x| x.log.len()).unwrap_or(0), ok.log.len()),
+                None => "nenhum sucesso anterior tinha o resultado esperado (nas últimas 50 execuções de sucesso)".into(),
+            }))
+        }
+        4 => {
+            let (c7, c30) = contar_incidentes(cli, org, &c.fluxo, "canario", c.agora).await?;
+            Ok(Saida::ok(format!("{} em 7 dias e {c30} em 30 dias", plural(c7, "sucesso sem resultado", "sucessos sem resultado"))))
+        }
+        5 => Ok(passo_mudancas(&mudancas_da_janela(cli, org, c).await?, c)),
+        6 => {
+            let f = fatos_canario(cli, org, c).await?;
+            Ok(analise_canario(c, &f))
+        }
+        _ => Ok(Saida::ok("revisão humana pedida; nada foi executado nem alterado".into())),
+    }
+}
+
+fn analise_canario(c: &Contexto, f: &FatosCanario) -> Saida {
+    let quando = f.exec.as_ref().map(|x| dia_hora(x.inicio)).unwrap_or_else(|| dia_hora(c.evento_em));
+    let mut t = format!("Fatos: {} terminou com sucesso em {quando}, mas o log final {} ({}).", c.fluxo, if f.casa { "agora tem o padrão" } else { "não tem o resultado esperado" }, texto_padrao(&f.padrao));
+    match &f.ultimo_com_padrao {
+        Some(ok) => t.push_str(&format!("\nO último sucesso com o resultado foi em {}.", dia_hora(ok.inicio))),
+        None => t.push_str("\nNenhum dos sucessos anteriores lidos tinha o resultado; o padrão pode estar errado."),
+    }
+    t.push_str(&format!("\nRecorrência: {} em 7 dias e {} em 30 dias.", plural(f.c7, "ocorrência", "ocorrências"), f.c30));
+    t.push_str("\nHipóteses (baixa confiança): ");
+    if f.mudancas.is_empty() {
+        t.push_str(&format!("nenhuma mudança de código registrada no projeto {} nas {JANELA_MUDANCAS_H} h antes; o job pode ter rodado sem fazer o trabalho (entrada vazia, destino fora do ar) ou o padrão estar desatualizado.", c.projeto));
+    } else {
+        t.push_str(&format!("houve {} de código no projeto {} nas {JANELA_MUDANCAS_H} h antes ({}); pode ter mudado a mensagem do log, mas não está comprovado.", plural(f.mudancas.len(), "mudança", "mudanças"), c.projeto, texto_mudancas(&f.mudancas)));
+    }
+    t.push_str("\nIncertezas: a Tower só guarda o final do log (últimas 200 linhas, até 64 KiB); o resultado pode ter ficado antes dele.");
+    let mut s = Saida::ok(t.clone());
+    s.achados.push(NovoAchado {
+        gravidade: if f.c7 >= 3 { "alta" } else { "media" },
+        titulo: format!("{} terminou com sucesso, mas sem o resultado esperado", c.fluxo),
+        detalhe: t.lines().next().unwrap_or("").to_string(),
+        fluxo: Some(c.fluxo.clone()),
+        chave: format!("incidente:{}", c.incidente),
+    });
     s
 }
 

@@ -5,12 +5,13 @@ use super::*;
 use chrono::{Datelike, TimeZone};
 use chrono_tz::America::Sao_Paulo;
 
-pub const PASSOS: [PassoDef; 6] = [
+pub const PASSOS: [PassoDef; 7] = [
     ("Somar o tempo de execução por fluxo no mês", "tower.ler_execucoes", "leitura"),
     ("Projetar o mês", "calculo.local", "leitura, sem IA"),
     ("Ler o custo de IA informado pelos fluxos", "tower.ler_custos", "leitura"),
     ("Medir o uso da própria Tower", "tower.ler_ciclos", "leitura"),
     ("Comparar com o mês anterior", "tower.ler_execucoes", "leitura"),
+    ("Comparar com o orçamento de cada fluxo", "tower.ler_orcamentos", "leitura"),
     ("Escrever o resumo", "analise.local", "leitura, sem IA"),
 ];
 
@@ -18,13 +19,13 @@ pub const PASSOS: [PassoDef; 6] = [
 pub const CICLOS_MAX_24H: i64 = 288;
 const MES_ACIMA: f64 = 1.5;
 
-fn inicio_mes(d: DateTime<Utc>) -> DateTime<Utc> {
+pub(crate) fn inicio_mes(d: DateTime<Utc>) -> DateTime<Utc> {
     let l = d.with_timezone(&Sao_Paulo);
     Sao_Paulo.with_ymd_and_hms(l.year(), l.month(), 1, 0, 0, 0).single().map(|x| x.with_timezone(&Utc)).unwrap_or(d)
 }
 
 /// Primeiro dia do mês seguinte ao de `ini` (que já é um início de mês).
-fn proximo_mes(ini: DateTime<Utc>) -> DateTime<Utc> {
+pub(crate) fn proximo_mes(ini: DateTime<Utc>) -> DateTime<Utc> {
     let l = (ini + Duration::days(40)).with_timezone(&Sao_Paulo);
     Sao_Paulo.with_ymd_and_hms(l.year(), l.month(), 1, 0, 0, 0).single().map(|x| x.with_timezone(&Utc)).unwrap_or(ini + Duration::days(31))
 }
@@ -60,6 +61,7 @@ pub(crate) async fn passo(cli: &Client, org: Org, exec: i64, ordem: i32, c: &Con
         3 => custo_ia(cli, org, c).await,
         4 => tower(cli, org, c).await,
         5 => comparacao(cli, org, c).await,
+        6 => orcamento(cli, org, c).await,
         _ => passo_resumo(cli, org, exec, "FinOps", "Custo dos agentes da Tower: US$ 0,00 (sem IA). Medidas em segundos de execução; não há preço por hora.").await,
     }
 }
@@ -241,5 +243,54 @@ async fn comparacao(cli: &Client, org: Org, c: &Contexto) -> Result<Saida, Falha
         fluxo: None,
         chave: "comparacao".into(),
     });
+    Ok(s)
+}
+
+fn texto_dimensao(nome: &str, real: String, proj: String, teto: String) -> String {
+    format!("{nome}: {real} até agora, projeção {proj}, orçamento {teto}")
+}
+
+/// Passo 6: cada fluxo com orçamento. `media` quando a projeção do mês chega a 80% do teto, `alta` quando o gasto real já passou dele.
+async fn orcamento(cli: &Client, org: Org, c: &Contexto) -> Result<Saida, Falha> {
+    let usos = crate::orcamento::uso_do_mes(cli, org, c.agora).await.map_err(banco)?;
+    if usos.is_empty() {
+        let mut s = Saida::ok("nenhum fluxo tem orçamento definido".into());
+        s.achados.push(NovoAchado {
+            gravidade: "info",
+            titulo: "Orçamento: nenhum fluxo tem teto definido".into(),
+            detalhe: "Defina o orçamento mensal em US$ e em minutos no detalhe de cada fluxo; o FinOps avisa ao chegar em 80% da projeção e ao estourar o gasto real.".into(),
+            fluxo: None,
+            chave: "orcamento".into(),
+        });
+        return Ok(s);
+    }
+    let (mut estourou, mut atencao) = (0, 0);
+    let mut s = Saida::ok(String::new());
+    for u in &usos {
+        let mut partes = Vec::new();
+        if let Some(t) = u.orc_usd {
+            partes.push((u.nivel_usd(), texto_dimensao("custo de IA", usd(u.usd), usd(u.usd_proj), usd(t))));
+        }
+        if let Some(t) = u.orc_min {
+            partes.push((u.nivel_min(), texto_dimensao("tempo de execução", horas(u.min * 60.0), horas(u.min_proj * 60.0), horas(f64::from(t) * 60.0))));
+        }
+        let pior = u.nivel();
+        match pior {
+            crate::orcamento::Nivel::Estourou => estourou += 1,
+            crate::orcamento::Nivel::Atencao => atencao += 1,
+            _ => {}
+        }
+        let Some(g) = pior.gravidade() else { continue };
+        let detalhe: Vec<String> = partes.iter().filter(|p| p.0.gravidade().is_some()).map(|p| p.1.clone()).collect();
+        s.evidencias.push((format!("{} · {}", u.slug, detalhe.join("; ")), Some(format!("fluxo:{}", u.slug))));
+        s.achados.push(NovoAchado {
+            gravidade: g,
+            titulo: if g == "alta" { format!("{} estourou o orçamento do mês", u.slug) } else { format!("{} deve passar de 80% do orçamento do mês", u.slug) },
+            detalhe: format!("{}.", detalhe.join("; ")),
+            fluxo: Some(u.slug.clone()),
+            chave: format!("orcamento:{}", u.slug),
+        });
+    }
+    s.resultado = format!("{} com orçamento: {} estourado(s), {} acima de 80% da projeção", plural(usos.len() as i64, "fluxo", "fluxos"), estourou, atencao);
     Ok(s)
 }
