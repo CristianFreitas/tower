@@ -141,9 +141,9 @@ async fn desligado_nao_cria_execucao() {
     let d = Deps { chave: chave.as_ref(), github: &gh };
     assert_eq!(ag::processar_org(&cli, Org(c.org), &d, Utc::now()).await.unwrap(), 0);
     assert!(ag::do_incidente(&cli, Org(c.org), c.inc).await.unwrap().is_none());
-    // só Reliability e DevOps podem ser ligados
-    assert!(!ag::definir_ligado(&cli, Org(c.org), "operations", true, c.uid).await.unwrap());
-    assert!(cli.execute("UPDATE agentes SET ligado = true WHERE org_id = $1 AND slug = 'operations'", &[&c.org]).await.is_err());
+    // só os cinco agentes conhecidos podem ser ligados
+    assert!(!ag::definir_ligado(&cli, Org(c.org), "inexistente", true, c.uid).await.unwrap());
+    assert!(cli.execute("UPDATE agentes SET ligado = true WHERE org_id = $1 AND slug = 'operations'", &[&c.org]).await.is_ok());
 }
 
 async fn exec_manual(cli: &tokio_postgres::Client, c: &Cenario, estado: &str) -> i64 {

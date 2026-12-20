@@ -18,6 +18,9 @@ const CRED_MAX_AGENTES: usize = 2;
 const LOGIN_MAX_24H: i64 = 5;
 const MEMBRO_SEM_LOGIN_D: i64 = 60;
 
+type LinhaToken = (i64, String, Vec<String>, DateTime<Utc>, Option<DateTime<Utc>>, Option<DateTime<Utc>>);
+type LinhaCred = (i64, String, String, Vec<String>, Option<DateTime<Utc>>, bool, Option<DateTime<Utc>>);
+
 /// Último octeto do IPv4 escondido; IPv6 fica só com os três primeiros grupos.
 pub fn mascarar_ip(ip: &str) -> String {
     if ip.contains(':') {
@@ -67,7 +70,7 @@ async fn tokens(cli: &Client, org: Org, c: &Contexto) -> Result<Saida, Falha> {
     let mut s = Saida::ok(String::new());
     let mut com_achado = 0;
     for r in &rs {
-        let (id, nome, escopos, criado, uso, exp): (i64, String, Vec<String>, DateTime<Utc>, Option<DateTime<Utc>>, Option<DateTime<Utc>>) =
+        let (id, nome, escopos, criado, uso, exp): LinhaToken =
             (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4), r.get(5));
         let mut motivos = Vec::new();
         let ref_uso = uso.unwrap_or(criado);
@@ -115,7 +118,7 @@ async fn credenciais(cli: &Client, org: Org, c: &Contexto) -> Result<Saida, Falh
     let mut s = Saida::ok(String::new());
     let mut n = 0;
     for r in &rs {
-        let (id, nome, tipo, agentes, exp, falhando, erro_em): (i64, String, String, Vec<String>, Option<DateTime<Utc>>, bool, Option<DateTime<Utc>>) =
+        let (id, nome, tipo, agentes, exp, falhando, erro_em): LinhaCred =
             (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4), r.get(5), r.get(6));
         let mut motivos = Vec::new();
         let mut grav = "baixa";

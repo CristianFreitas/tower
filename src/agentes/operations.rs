@@ -204,8 +204,10 @@ async fn colisoes(cli: &Client, org: Org, c: &Contexto) -> Result<Saida, Falha> 
         }
         // Duração que invade o próximo disparo do mesmo fluxo.
         let menor_intervalo = a.2.windows(2).map(|w| (w[1] - w[0]).num_seconds()).min();
-        if let (Some(gap), Some(d)) = (menor_intervalo, durs.iter().find(|d| d.fluxo == a.0).filter(|d| d.n7 >= MIN_AMOSTRA)) {
-            if d.p90_7 > gap as f64 {
+        if let (Some(gap), Some(d)) = (menor_intervalo, durs.iter().find(|d| d.fluxo == a.0).filter(|d| d.n7 >= MIN_AMOSTRA))
+            && d.p90_7 > gap as f64
+        {
+            {
                 inv += 1;
                 s.achados.push(NovoAchado {
                     gravidade: "media",

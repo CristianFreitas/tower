@@ -16,7 +16,8 @@ async fn direto(url: &str) -> tokio_postgres::Client {
 }
 
 fn sfx() -> String {
-    format!("{}{}", std::process::id(), Utc::now().timestamp_micros())
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    format!("{}-{}-{}", std::process::id(), Utc::now().timestamp_micros(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
 }
 
 /// Organização nova com os agentes dados ligados; devolve (org, usuário operador).
@@ -194,7 +195,7 @@ async fn security_regras_sem_vazar_segredo_hash_nem_ip_e_a_org_b_nao_ve() {
     let hash_cmd = format!("HASH-SECRETO-CMD-{s}");
     let id = |r: tokio_postgres::Row| -> i64 { r.get(0) };
     let t_velho = id(cli.query_one("INSERT INTO tokens (org_id, nome, hash, escopos, ultimo_uso) VALUES ($1, 'coletor-velho', $2, '{ingest}', now() - interval '45 days') RETURNING id", &[&org, &hash_velho]).await.unwrap());
-    let t_cmd = id(cli.query_one("INSERT INTO tokens (org_id, nome, hash, escopos, criado_em, expira_em) VALUES ($1, 'painel-cmd', $2, '{comandos}', now() - interval '40 days', now() + interval '100 days') RETURNING id", &[&org, &format!("{hash_cmd}")]).await.unwrap());
+    let t_cmd = id(cli.query_one("INSERT INTO tokens (org_id, nome, hash, escopos, criado_em, expira_em) VALUES ($1, 'painel-cmd', $2, '{comandos}', now() - interval '40 days', now() + interval '100 days') RETURNING id", &[&org, &hash_cmd]).await.unwrap());
     let t_ok = id(cli.query_one("INSERT INTO tokens (org_id, nome, hash, escopos, ultimo_uso, expira_em) VALUES ($1, 'em-dia', $2, '{ingest}', now() - interval '1 day', now() + interval '90 days') RETURNING id", &[&org, &format!("HASH-OK-{s}")]).await.unwrap());
     cli.execute("INSERT INTO tokens (org_id, nome, hash, escopos, ultimo_uso, revogado_em) VALUES ($1, 'revogado', $2, '{comandos}', now() - interval '90 days', now())", &[&org, &format!("HASH-REV-{s}")]).await.unwrap();
     let cred = |nome: &'static str, tipo: &'static str, agentes: Vec<String>, exp: &'static str, erro: Option<&'static str>| {

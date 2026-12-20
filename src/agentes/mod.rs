@@ -601,7 +601,11 @@ pub async fn processar_todas(cli: &Client, d: &Deps<'_>, agora: DateTime<Utc>) -
     let inicio = Instant::now();
     let mut n = 0;
     for o in orgs {
-        n += processar_org_com_teto(cli, Org(o), d, agora, std::time::Duration::from_secs(TETO_S), inicio).await?;
+        // Uma organização com problema não derruba as outras.
+        match processar_org_com_teto(cli, Org(o), d, agora, std::time::Duration::from_secs(TETO_S), inicio).await {
+            Ok(k) => n += k,
+            Err(m) => eprintln!("agentes da organização {o}: {m}"),
+        }
     }
     Ok(n)
 }

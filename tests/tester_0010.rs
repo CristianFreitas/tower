@@ -145,7 +145,7 @@ async fn org_sem_reliability_ligado_nao_cria_execucao_nem_pela_rota() {
     assert_eq!(r.status, 200);
     let cli = direto(&dbn).await;
     assert!(ag::do_incidente(&cli, Org(org), inc).await.unwrap().is_none());
-    let n: i64 = cli.query_one("SELECT count(*) FROM agente_execucoes", &[]).await.unwrap().get(0);
+    let n: i64 = cli.query_one("SELECT count(*) FROM agente_execucoes WHERE agente IN ('reliability', 'devops')", &[]).await.unwrap().get(0);
     assert_eq!(n, 0);
 }
 
