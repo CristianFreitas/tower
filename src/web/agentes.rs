@@ -395,6 +395,7 @@ pub(super) fn bloco_vivo(x: &ag::Execucao, agora: DateTime<Utc>, pode: bool, don
 #[derive(Deserialize)]
 pub(super) struct ExecQ {
     execucao: Option<i64>,
+    aviso: Option<String>,
 }
 
 fn nao_ligado(a: &Agente) -> Markup {
@@ -459,6 +460,9 @@ pub(super) async fn agente_pagina(State(st): S, p: Painel, Path(slug): Path<Stri
     let nonce = novo_nonce();
     let corpo = html! {
         (cab(sub))
+        @if q.aviso.as_deref() == Some("recente") {
+            div class="aviso" role="status" { b { "Já existe uma execução recente." } " Este agente já rodou há menos de 5 minutos (ou ainda está executando), então nenhuma outra foi criada. Veja o resultado abaixo." }
+        }
         @if !ligado && completo.is_none() {
             div class="ag-nl" { (selo_estado("vazio", "velho", "Desligado")) p { "O " (a.nome) " está desligado nesta organização: nenhuma execução nova é criada." } p class="mudo" { "Sem execução em andamento. Custo: US$ 0,00." } }
         } @else if ocioso {
@@ -509,12 +513,13 @@ pub(super) async fn agente_rodar(State(st): S, p: Painel, Path(slug): Path<Strin
     let cli = cli!(st);
     let agora = st.agora();
     match tenta!(ag::rodar_agora(&cli, p.org(), &slug, p.usuario(), agora).await) {
-        Some(id) => {
+        ag::Rodar::Criada(id) => {
             let d = ag::Deps { chave: st.chave_cofre(), github: &st.github };
             tenta!(ag::processar_org(&cli, p.org(), &d, agora).await);
             Redirect::to(&format!("/agentes/{slug}?execucao={id}")).into_response()
         }
-        None => pagina_erro(StatusCode::BAD_REQUEST, "Este agente não roda sob demanda ou está desligado."),
+        ag::Rodar::Recente(id) => Redirect::to(&format!("/agentes/{slug}?execucao={id}&aviso=recente")).into_response(),
+        ag::Rodar::Nao => pagina_erro(StatusCode::BAD_REQUEST, "Este agente não roda sob demanda ou está desligado."),
     }
 }
 

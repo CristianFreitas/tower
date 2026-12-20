@@ -276,7 +276,6 @@ async fn rodar_agora_em_paralelo_nao_quebra_nem_deixa_execucao_presa_e_a_auditor
 }
 
 #[tokio::test]
-#[ignore = "nota: Rodar agora não tem limite; 5 cliques seguidos criam 5 execuções (e 5x os passos e achados atualizados)"]
 async fn rodar_agora_repetido_em_seguida_nao_cria_outra() {
     let Some(u) = url() else { return };
     let (org, _) = nova(&u, &["security"]).await;

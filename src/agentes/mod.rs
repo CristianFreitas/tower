@@ -804,6 +804,9 @@ pub(crate) async fn criar_periodica(cli: &Client, org: Org, agente: &str, tipo: 
     }
     let r = async {
         let ultima: Option<DateTime<Utc>> = cli.query_one("SELECT max(iniciada_em) FROM agente_execucoes WHERE org_id = $1 AND agente = $2", &[&org.0, &agente]).await.map_err(e)?.get(0);
+        if forcar && recente(cli, org, agente, agora).await?.is_some() {
+            return Ok(None);
+        }
         if !forcar && ultima.is_some_and(|u| agora - u < Duration::hours(INTERVALO_H)) {
             return Ok(None);
         }
@@ -814,16 +817,41 @@ pub(crate) async fn criar_periodica(cli: &Client, org: Org, agente: &str, tipo: 
     r
 }
 
-/// "Rodar agora": cria a execução imediata de um agente periódico ligado e audita. `None` se o agente não é periódico ou está desligado.
-pub async fn rodar_agora(cli: &Client, org: Org, slug: &str, usuario: i64, agora: DateTime<Utc>) -> Res<Option<i64>> {
+/// Execução do agente criada há menos de 5 min ou ainda executando: "Rodar agora" não cria outra.
+async fn recente(cli: &Client, org: Org, agente: &str, agora: DateTime<Utc>) -> Res<Option<i64>> {
+    let r = cli
+        .query_opt(
+            "SELECT id FROM agente_execucoes WHERE org_id = $1 AND agente = $2 AND (estado = 'executando' OR iniciada_em > $3) ORDER BY id DESC LIMIT 1",
+            &[&org.0, &agente, &(agora - Duration::minutes(RODAR_AGORA_INTERVALO_MIN))],
+        )
+        .await
+        .map_err(e)?;
+    Ok(r.map(|r| r.get(0)))
+}
+
+/// Resultado de "Rodar agora".
+pub enum Rodar {
+    Criada(i64),
+    /// Já existe uma execução recente ou em andamento (o id dela); nada foi criado.
+    Recente(i64),
+    /// Agente não periódico, desligado, ou chamada concorrente.
+    Nao,
+}
+
+const RODAR_AGORA_INTERVALO_MIN: i64 = 5;
+
+/// "Rodar agora": cria a execução imediata de um agente periódico ligado e audita, salvo se já existe uma criada há menos de 5 min ou executando.
+pub async fn rodar_agora(cli: &Client, org: Org, slug: &str, usuario: i64, agora: DateTime<Utc>) -> Res<Rodar> {
     if !PERIODICOS.contains(&slug) || !ligado(cli, org, slug).await? {
-        return Ok(None);
+        return Ok(Rodar::Nao);
     }
-    let id = criar_periodica(cli, org, slug, "manual", agora, true).await?;
-    if let Some(id) = id {
-        dados::auditar(cli, org, Some(usuario), None, "agente_rodar_agora", slug, serde_json::json!({ "execucao": id })).await?;
+    match criar_periodica(cli, org, slug, "manual", agora, true).await? {
+        Some(id) => {
+            dados::auditar(cli, org, Some(usuario), None, "agente_rodar_agora", slug, serde_json::json!({ "execucao": id })).await?;
+            Ok(Rodar::Criada(id))
+        }
+        None => Ok(recente(cli, org, slug, agora).await?.map_or(Rodar::Nao, Rodar::Recente)),
     }
-    Ok(id)
 }
 
 /// Um registro por ciclo da rota de verificação (o FinOps conta). Guarda 8 dias.
