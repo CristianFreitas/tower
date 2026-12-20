@@ -507,7 +507,6 @@ async fn finops_projecao_no_comeco_do_mes_avisa_que_oscila() {
 }
 
 #[tokio::test]
-#[ignore = "nota: mês anterior com execuções de 0 s e este mês com horas aparece como -100% (variação calculada como 0x), o contrário do que houve"]
 async fn finops_comparacao_com_mes_anterior_de_zero_segundos_nao_diz_menos_cem() {
     let Some(u) = url() else { return };
     let (org, _) = nova(&u, &["finops"]).await;

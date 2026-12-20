@@ -219,18 +219,18 @@ async fn comparacao(cli: &Client, org: Org, c: &Contexto) -> Result<Saida, Falha
     let (atual, _) = tempo_total(cli, org, ini, c.agora + Duration::seconds(1)).await?;
     let (antes, na) = tempo_total(cli, org, ant, (ant + corrido).min(ini)).await?;
     let mut s;
-    if na == 0 {
-        s = Saida::ok("sem execuções no mês anterior para comparar".into());
+    if na == 0 || antes <= 0.0 {
+        s = Saida::ok("sem base de comparação no mês anterior".into());
         s.achados.push(NovoAchado {
             gravidade: "info",
-            titulo: "Comparação com o mês anterior: sem dados".into(),
-            detalhe: format!("Este mês: {} de execução. O mês anterior não tem execuções registradas no mesmo período.", horas(atual)),
+            titulo: "Comparação com o mês anterior: sem base de comparação".into(),
+            detalhe: format!("Este mês: {} de execução. O mês anterior não tem tempo de execução registrado no mesmo período, então não há percentual a calcular.", horas(atual)),
             fluxo: None,
             chave: "comparacao".into(),
         });
         return Ok(s);
     }
-    let x = if antes > 0.0 { atual / antes } else { 0.0 };
+    let x = atual / antes;
     let variacao = (x - 1.0) * 100.0;
     s = Saida::ok(format!("{} neste mês contra {} no mesmo período do mês anterior ({variacao:+.0}%)", horas(atual), horas(antes)));
     let sobe = x >= MES_ACIMA && atual - antes > 3600.0;
