@@ -4,3 +4,4 @@
 agente/target
 .logs/
 .logs-deploy.txt
+.backup/
