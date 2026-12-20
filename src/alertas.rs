@@ -44,7 +44,14 @@ pub const TIPO_ATRASADO: &str = "atrasado";
 pub async fn verificar(cli: &mut Client, agora: DateTime<Utc>, retencao_dias: i64, notif: &dyn Notificador) -> dados::Res<Resultado> {
     let mut total = Resultado::default();
     for org in dados::todas_orgs(cli).await? {
-        let r = verificar_org(cli, org, agora, retencao_dias, notif).await?;
+        // Uma organização com erro não impede a verificação das outras.
+        let r = match verificar_org(cli, org, agora, retencao_dias, notif).await {
+            Ok(r) => r,
+            Err(err) => {
+                eprintln!("verificar org {}: {err}", org.0);
+                continue;
+            }
+        };
         total.atrasados += r.atrasados;
         total.abertos += r.abertos;
         total.resolvidos += r.resolvidos;

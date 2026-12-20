@@ -327,7 +327,6 @@ async fn token_e_senha_inicial_aparecem_uma_vez_e_nao_vao_para_log_nem_auditoria
 // ---------- corrida: último dono ----------
 
 #[tokio::test]
-#[ignore = "BUG achado pelo tester: corrida deixa org sem dono (25/25); rode com --ignored"]
 async fn dois_donos_se_rebaixando_ao_mesmo_tempo_nao_deixam_org_sem_dono() {
     let Some(u) = url() else { return };
     let s = sfx();

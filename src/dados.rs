@@ -993,27 +993,44 @@ pub enum MudancaMembro {
     UltimoDono,
 }
 
+/// Serializa mudanças de dono por organização (trava de sessão, solta sempre). Cada comando depois da
+/// trava lê um snapshot novo (READ COMMITTED), então a contagem de donos já vê a mudança concorrente.
+async fn com_trava_donos<F, Fut>(cli: &Client, org: Org, f: F) -> Res<u64>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Res<u64>>,
+{
+    cli.execute("SELECT pg_advisory_lock(hashtextextended('donos:' || ($1::bigint)::text, 0))", &[&org.0]).await.map_err(e)?;
+    let r = f().await;
+    let solta = cli.execute("SELECT pg_advisory_unlock(hashtextextended('donos:' || ($1::bigint)::text, 0))", &[&org.0]).await.map_err(e);
+    let n = r?;
+    solta?;
+    Ok(n)
+}
+
 pub async fn mudar_papel(cli: &Client, org: Org, usuario_id: i64, papel: Papel) -> Res<MudancaMembro> {
-    let n = cli
+    let n = com_trava_donos(cli, org, || async { cli
         .execute(
             "UPDATE membros SET papel=$3 WHERE org_id=$1 AND usuario_id=$2
                AND (papel <> 'dono' OR $3 = 'dono' OR (SELECT count(*) FROM membros WHERE org_id=$1 AND papel='dono') > 1)",
             &[&org.0, &usuario_id, &papel.texto()],
         )
         .await
-        .map_err(e)?;
+        .map_err(e) })
+    .await?;
     resultado_membro(cli, org, usuario_id, n).await
 }
 
 pub async fn remover_membro(cli: &Client, org: Org, usuario_id: i64) -> Res<MudancaMembro> {
-    let n = cli
+    let n = com_trava_donos(cli, org, || async { cli
         .execute(
             "DELETE FROM membros WHERE org_id=$1 AND usuario_id=$2
                AND (papel <> 'dono' OR (SELECT count(*) FROM membros WHERE org_id=$1 AND papel='dono') > 1)",
             &[&org.0, &usuario_id],
         )
         .await
-        .map_err(e)?;
+        .map_err(e) })
+    .await?;
     resultado_membro(cli, org, usuario_id, n).await
 }
 
