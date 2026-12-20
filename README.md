@@ -13,6 +13,9 @@ Painel web das rotinas com IA: Rust (axum + maud) em uma função do Vercel, Pos
 | `TOWER_SEGREDO` | Segredo do HMAC do cookie `tower_sessao`. |
 | `TOWER_TOKEN` | Bearer do agente atual; na primeira partida sem tokens é registrado (só o hash) como token de `axapps` com os escopos ingest, leitura e comandos. |
 | `CRON_SECRET` | Bearer da rota agendada `/api/tarefas/verificar` (o Vercel o envia sozinho nos crons). Sem ele a rota responde 503. |
+| `RESEND_API_KEY`, `TOWER_ALERTA_DE` | Opcionais. Com os dois, a Tower manda e-mail (API HTTP do Resend) ao abrir e ao recuperar um incidente; sem eles, só registra no log. |
+| `TOWER_ALERTA_PARA` | Opcional. Destino padrão dos e-mails; cada organização pode ter o seu em `organizacoes.alerta_email` (vence o padrão). |
+| `TOWER_URL_BASE` | Opcional. Base dos links do e-mail (ex.: `https://torre-fluxos.vercel.app`); sem ela usa `VERCEL_PROJECT_PRODUCTION_URL`. |
 | `TOWER_RETENCAO_DIAS` | Opcional. Execuções mais velhas que isso são apagadas pela rota agendada (padrão 90). |
 
 As quatro primeiras são obrigatórias: sem alguma delas o painel responde 500 e nunca abre sem senha.
