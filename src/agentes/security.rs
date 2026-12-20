@@ -23,6 +23,15 @@ type LinhaCred = (i64, String, String, Vec<String>, Option<DateTime<Utc>>, bool,
 
 /// Último octeto do IPv4 escondido; IPv6 fica só com os três primeiros grupos.
 pub fn mascarar_ip(ip: &str) -> String {
+    let ip = ip.trim();
+    // `[ipv6]:porta` e `a.b.c.d:porta`: a porta sai antes de mascarar.
+    let ip = if let Some(resto) = ip.strip_prefix('[') {
+        resto.split(']').next().unwrap_or("")
+    } else if ip.matches(':').count() == 1 && ip.contains('.') {
+        ip.split(':').next().unwrap_or("")
+    } else {
+        ip
+    };
     if ip.contains(':') {
         let g: Vec<&str> = ip.split(':').take(3).collect();
         return format!("{}:…", g.join(":"));
@@ -38,7 +47,11 @@ pub fn mascarar_ip(ip: &str) -> String {
 /// `ab***@dominio`: o dono reconhece o membro sem o e-mail inteiro aparecer no achado.
 pub fn mascarar_email(email: &str) -> String {
     match email.split_once('@') {
-        Some((l, d)) => format!("{}***@{d}", l.chars().take(2).collect::<String>()),
+        Some((l, d)) => {
+            // parte local curta (1 ou 2 caracteres) mostra só o primeiro
+            let n = if l.chars().count() <= 2 { 1 } else { 2 };
+            format!("{}***@{d}", l.chars().take(n).collect::<String>())
+        }
         None => "***".into(),
     }
 }

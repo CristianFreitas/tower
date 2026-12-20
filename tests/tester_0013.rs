@@ -113,14 +113,12 @@ fn mascara_nao_deixa_ip_nem_email_inteiro_em_formas_incomuns() {
 }
 
 #[test]
-#[ignore = "defeito: IP com porta (x-real-ip \"203.0.113.77:51234\") sai inteiro na máscara, pois a regra de IPv6 entra por causa do ':'"]
 fn mascara_de_ip_com_porta_nao_vaza() {
     let m = tower_panel::agentes::security::mascarar_ip("203.0.113.77:51234");
     assert!(!m.contains("203.0.113.77"), "{m}");
 }
 
 #[test]
-#[ignore = "nota: local-part com 1 ou 2 caracteres aparece inteiro (a@x.com -> a***@x.com; ab@x.com -> ab***@x.com)"]
 fn mascara_de_email_curto_esconde_algo() {
     let m = tower_panel::agentes::security::mascarar_email("ab@x.com");
     assert!(m.starts_with("a***") || m.starts_with("***"), "{m}");
