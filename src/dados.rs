@@ -26,7 +26,21 @@ pub struct Ingest {
     pub execucoes: Vec<ExecIn>,
     #[serde(default)]
     pub batimentos: Vec<BatimentoIn>,
+    #[serde(default)]
+    pub mudancas: Vec<MudancaIn>,
 }
+
+/// Commit recente do diretório de um fluxo (`git log`), sem autor nem e-mail.
+#[derive(Deserialize)]
+pub struct MudancaIn {
+    pub projeto: String,
+    pub sha: String,
+    pub em: DateTime<Utc>,
+    #[serde(default)]
+    pub mensagem: String,
+}
+
+pub const MAX_MENSAGEM: usize = 120;
 
 #[derive(Deserialize)]
 pub struct FluxoIn {
@@ -74,6 +88,7 @@ pub struct ResultadoIngest {
     pub fluxos: usize,
     pub execucoes: usize,
     pub batimentos: usize,
+    pub mudancas: usize,
     pub ignoradas: usize,
 }
 
@@ -95,7 +110,7 @@ pub fn slug_valido(s: &str) -> bool {
 
 /// Regras do ingest que não dependem do banco. `Err` vira 400 com o motivo.
 pub fn validar(p: &Ingest, agora: DateTime<Utc>) -> Result<(), String> {
-    let total = p.fluxos.len() + p.execucoes.len() + p.batimentos.len();
+    let total = p.fluxos.len() + p.execucoes.len() + p.batimentos.len() + p.mudancas.len();
     if total > MAX_ITENS {
         return Err(format!("itens demais: {total} (máximo {MAX_ITENS} por requisição)"));
     }
@@ -129,6 +144,21 @@ pub fn validar(p: &Ingest, agora: DateTime<Utc>) -> Result<(), String> {
         }
         if b.visto_em > limite {
             return Err(format!("batimento de {}: visto_em no futuro ({})", limpa(&b.fluxo), b.visto_em.to_rfc3339()));
+        }
+    }
+    for m in &p.mudancas {
+        let projeto = limpa(&m.projeto);
+        if projeto.is_empty() || projeto.chars().count() > MAX_TEXTO {
+            return Err(format!("mudança: projeto vazio ou acima de {MAX_TEXTO} caracteres"));
+        }
+        if !(7..=40).contains(&m.sha.len()) || !m.sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(format!("mudança de {projeto}: sha inválido (hexadecimal de 7 a 40 caracteres)"));
+        }
+        if limpa(&m.mensagem).chars().count() > MAX_MENSAGEM {
+            return Err(format!("mudança {}: mensagem passa de {MAX_MENSAGEM} caracteres", m.sha));
+        }
+        if m.em > limite {
+            return Err(format!("mudança {}: em no futuro ({})", m.sha, m.em.to_rfc3339()));
         }
     }
     Ok(())
@@ -240,8 +270,24 @@ pub async fn ingerir(cli: &mut Client, org: Org, p: &Ingest) -> Result<Resultado
             .await
             .map_err(b)? as usize;
     }
+    let mut mud = 0;
+    if !p.mudancas.is_empty() {
+        let projeto: Vec<String> = p.mudancas.iter().map(|m| limpa(&m.projeto)).collect();
+        let sha: Vec<String> = p.mudancas.iter().map(|m| m.sha.to_ascii_lowercase().chars().take(7).collect()).collect();
+        let em: Vec<DateTime<Utc>> = p.mudancas.iter().map(|m| m.em).collect();
+        let msg: Vec<String> = p.mudancas.iter().map(|m| limpa(&m.mensagem)).collect();
+        mud = tx
+            .execute(
+                "INSERT INTO mudancas (org_id, projeto, sha, em, mensagem)
+                 SELECT $5::bigint, t.projeto, t.sha, t.em, t.msg FROM UNNEST($1::text[], $2::text[], $3::timestamptz[], $4::text[]) AS t(projeto, sha, em, msg)
+                 ON CONFLICT (org_id, projeto, sha) DO NOTHING",
+                &[&projeto, &sha, &em, &msg, &org.0],
+            )
+            .await
+            .map_err(b)? as usize;
+    }
     tx.commit().await.map_err(b)?;
-    Ok(ResultadoIngest { fluxos: fluxos.len(), execucoes: gravadas, batimentos: bat, ignoradas: execs.len() - gravadas })
+    Ok(ResultadoIngest { fluxos: fluxos.len(), execucoes: gravadas, batimentos: bat, mudancas: mud, ignoradas: execs.len() - gravadas })
 }
 
 // ---------- agente ----------

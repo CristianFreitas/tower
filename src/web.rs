@@ -1101,7 +1101,7 @@ fn rotulo_tipo(t: &str) -> &'static str {
     match t {
         "resultado_parcial" => "Resultado parcial",
         "atrasado" => "Atrasado",
-        _ => "Falhou",
+        _ => "Execução falhou",
     }
 }
 
@@ -1621,8 +1621,25 @@ async fn api_ingest(State(st): S, org: Org, corpo: Result<Bytes, BytesRejection>
         Err(m) => return json_erro_interno(&m),
     };
     match dados::ingerir(&mut cli, org, &ing).await {
-        Ok(r) => axum::Json(json!({ "fluxos": r.fluxos, "execucoes": r.execucoes, "batimentos": r.batimentos, "ignoradas": r.ignoradas }))
-            .into_response(),
+        Ok(r) => {
+            // Falha nova abre incidente e sucesso seguinte recupera na hora; erro aqui não derruba o ingest já gravado.
+            let agora = st.agora();
+            if r.execucoes > 0 {
+                match alertas::avaliar_falhas(&mut cli, org, agora).await {
+                    Ok(_) => {
+                        if let Err(m) = conciliacao::notificar_pendentes(&cli, org, st.notificador.as_ref(), agora).await {
+                            eprintln!("aviso de falha: {m}");
+                        }
+                    }
+                    Err(m) => eprintln!("incidente de falha: {m}"),
+                }
+            }
+            let deps = crate::agentes::Deps { chave: st.chave_cofre(), github: &st.github };
+            if let Err(m) = crate::agentes::processar_org(&cli, org, &deps, agora).await {
+                eprintln!("agentes: {m}");
+            }
+            axum::Json(json!({ "fluxos": r.fluxos, "execucoes": r.execucoes, "batimentos": r.batimentos, "mudancas": r.mudancas, "ignoradas": r.ignoradas })).into_response()
+        }
         Err(ErroIngest::Invalido(m)) => json_erro(StatusCode::BAD_REQUEST, &m),
         Err(ErroIngest::Banco(m)) => json_erro_interno(&m),
     }
@@ -1785,6 +1802,7 @@ async fn api_verificar(State(st): S) -> Response {
             "atrasados": r.atrasados, "abertos": r.abertos, "resolvidos": r.resolvidos,
             "comandos_expirados": r.comandos_expirados, "execucoes_apagadas": r.execucoes_apagadas,
             "lotes_abertos": r.lotes_abertos, "lotes_recuperados": r.lotes_recuperados,
+            "falhas_abertas": r.falhas_abertas, "falhas_recuperadas": r.falhas_recuperadas,
         }))
         .into_response(),
         Err(m) => json_erro_interno(&m),

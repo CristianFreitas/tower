@@ -69,6 +69,8 @@ pub fn montar_email(a: &Aviso) -> (String, String) {
     let (assunto, situacao) = match (a.evento, a.tipo.as_str()) {
         (Evento::Aberto, "atrasado") => (format!("Tower: {alvo} atrasado"), "A automação passou do horário esperado sem rodar.".to_string()),
         (Evento::Recuperado, "atrasado") => (format!("Tower: {alvo} voltou a rodar"), "A automação voltou a rodar.".to_string()),
+        (Evento::Aberto, "falhou") => (format!("Tower: {alvo} falhou"), "A última execução da automação terminou com falha.".to_string()),
+        (Evento::Recuperado, "falhou") => (format!("Tower: {alvo} voltou a funcionar"), "A execução seguinte terminou com sucesso.".to_string()),
         (Evento::Aberto, _) => (
             format!("Tower: {} de {} sem confirmação em {alvo}", a.esperado - a.confirmado, a.esperado),
             format!("A janela venceu com {} de {} confirmados.", a.confirmado, a.esperado),
@@ -150,6 +152,9 @@ pub struct Resultado {
     /// Incidentes de lote abertos / recuperados nesta passada.
     pub lotes_abertos: usize,
     pub lotes_recuperados: usize,
+    /// Incidentes de falha abertos / recuperados nesta passada.
+    pub falhas_abertas: usize,
+    pub falhas_recuperadas: usize,
 }
 
 pub const TIPO_ATRASADO: &str = "atrasado";
@@ -173,6 +178,8 @@ pub async fn verificar(cli: &mut Client, agora: DateTime<Utc>, retencao_dias: i6
         total.execucoes_apagadas += r.execucoes_apagadas;
         total.lotes_abertos += r.lotes_abertos;
         total.lotes_recuperados += r.lotes_recuperados;
+        total.falhas_abertas += r.falhas_abertas;
+        total.falhas_recuperadas += r.falhas_recuperadas;
     }
     Ok(total)
 }
@@ -221,6 +228,7 @@ pub async fn verificar_org(cli: &mut Client, org: Org, agora: DateTime<Utc>, ret
         .await
         .map_err(e)?;
     tx.commit().await.map_err(e)?;
+    let (falhas_abertas, falhas_recuperadas) = avaliar_falhas(cli, org, agora).await?;
     let lotes = conciliacao::avaliar(cli, org, None, agora).await?;
     conciliacao::notificar_pendentes(cli, org, notif, agora).await?;
     let comandos_expirados = dados::expirar_comandos(cli, org, None).await?;
@@ -233,5 +241,43 @@ pub async fn verificar_org(cli: &mut Client, org: Org, agora: DateTime<Utc>, ret
         execucoes_apagadas,
         lotes_abertos: lotes.abertos,
         lotes_recuperados: lotes.recuperados,
+        falhas_abertas,
+        falhas_recuperadas,
     })
+}
+
+/// Só execuções recentes abrem incidente de falha: não inunda a tela com falhas antigas de um fluxo parado.
+pub const FALHA_JANELA_DIAS: i64 = 7;
+
+/// Incidente `falhou`: a execução mais recente com status `falha` (até 7 dias) sem sucesso depois dela abre um (um aberto por
+/// fluxo); a próxima execução `sucesso` do fluxo o recupera (recuperação comprovada). Idempotente. Devolve (abertos, recuperados).
+pub async fn avaliar_falhas(cli: &mut Client, org: Org, agora: DateTime<Utc>) -> dados::Res<(usize, usize)> {
+    let e = |err: tokio_postgres::Error| crate::db::cadeia(&err);
+    let tx = cli.transaction().await.map_err(e)?;
+    let recuperados = tx
+        .execute(
+            "UPDATE incidentes i SET estado = 'recuperado', recuperado_em = $2
+             WHERE i.org_id = $1 AND i.tipo = 'falhou' AND i.estado = 'aberto'
+               AND EXISTS (SELECT 1 FROM execucoes s WHERE s.org_id = i.org_id AND s.fluxo = i.fluxo AND s.status = 'sucesso'
+                           AND s.inicio > COALESCE((SELECT f.inicio FROM execucoes f WHERE f.org_id = i.org_id AND f.id = i.execucao_id), i.aberto_em))",
+            &[&org.0, &agora],
+        )
+        .await
+        .map_err(e)? as usize;
+    let abertos = tx
+        .execute(
+            "INSERT INTO incidentes (org_id, fluxo, tipo, aberto_em, execucao_id)
+             SELECT $1, u.fluxo, 'falhou', $2, u.id FROM (
+               SELECT DISTINCT ON (x.fluxo) x.fluxo, x.id FROM execucoes x
+               WHERE x.org_id = $1 AND x.status = 'falha' AND x.inicio >= $3
+                 AND NOT EXISTS (SELECT 1 FROM execucoes s WHERE s.org_id = x.org_id AND s.fluxo = x.fluxo AND s.status = 'sucesso' AND s.inicio > x.inicio)
+                 AND NOT EXISTS (SELECT 1 FROM incidentes i WHERE i.org_id = x.org_id AND i.tipo = 'falhou' AND i.execucao_id = x.id)
+               ORDER BY x.fluxo, x.inicio DESC) u
+             ON CONFLICT DO NOTHING",
+            &[&org.0, &agora, &(agora - chrono::Duration::days(FALHA_JANELA_DIAS))],
+        )
+        .await
+        .map_err(e)? as usize;
+    tx.commit().await.map_err(e)?;
+    Ok((abertos, recuperados))
 }

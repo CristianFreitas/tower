@@ -12,6 +12,7 @@ pub mod db;
 pub mod estilo;
 pub mod ferramentas;
 pub mod mcp;
+pub mod redigir;
 pub mod svg;
 pub mod tempo;
 pub mod web;
