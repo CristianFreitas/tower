@@ -1,9 +1,9 @@
 use chrono::Local;
 use std::path::PathBuf;
-use tower_agent::{config, parse, sync};
+use tower_agent::{config, lotes, parse, sync};
 
 fn uso() -> ! {
-    eprintln!("uso: tower-agent [--config ARQ] [--estado ARQ] sincronizar | pode-rodar <slug> | verificar");
+    eprintln!("uso: tower-agent [--config ARQ] [--estado ARQ] sincronizar | pode-rodar <slug> | verificar |\n       lote --fluxo X --lote L [--janela MIN] < ids.txt | confirmar --fluxo X --lote L < ids.txt");
     std::process::exit(2)
 }
 
@@ -30,6 +30,24 @@ fn main() {
             match cfg {
                 Ok(c) => sync::pode_rodar(&c, slug),
                 Err(_) => 0,
+            }
+        }
+        "lote" | "confirmar" => {
+            let modo = if cmd == "lote" { lotes::Modo::Lote } else { lotes::Modo::Confirmar };
+            let resultado = lotes::ler_opcoes(modo, &resto[1..]).and_then(|o| {
+                let c = cfg.map_err(|e| e.to_string())?;
+                let ids = lotes::ler_ids(std::io::stdin().lock())?;
+                lotes::enviar(&c, modo, &o, &ids)
+            });
+            match resultado {
+                Ok(msg) => {
+                    println!("{msg}");
+                    0
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    1
+                }
             }
         }
         "verificar" => match cfg {

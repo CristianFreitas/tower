@@ -44,3 +44,6 @@ tower-agent pode-rodar "axapps-$JOB"; [ $? -eq 3 ] && exit 0
 ```
 cargo test && cargo clippy --all-targets -- -D warnings
 ```
+- `lote --fluxo X --lote L [--janela MIN] < ids.txt` e `confirmar --fluxo X --lote L < ids.txt`: conciliacao de lotes. Le um ID
+  por linha da entrada padrao, calcula `sha256(fluxo:id)` e manda so o hash ao painel (`/api/lotes`, `/api/confirmacoes`), em
+  blocos de 5.000. O token precisa do escopo `ingest`. Ver `docs/CONTRATO.md`.
