@@ -268,7 +268,7 @@ pub(super) fn painel_exec(x: &ag::Execucao, agora: DateTime<Utc>, pode: bool, do
                         @for p in &x.passos { i class=(match p.estado.as_str() { "ok" => "d", "executando" => "c", "falhou" => "x", "pulado" => "s", _ => "" }) {} }
                     }
                     @if let Some(f) = falho {
-                        div class="razao" { b { "Onde parou. " } "Passo " (f.ordem) " de " (x.passos_total) ": " (f.titulo.to_lowercase()) ". " b { "Por quê. " } (f.resultado.clone().unwrap_or_default()) " Nada foi alterado." }
+                        div class="razao" { b { "Onde parou. " } "Passo " (f.ordem) " de " (x.passos_total) ": " (f.titulo.to_lowercase()) ". " b { "Por quê. " } (com_ponto(f.resultado.as_deref().unwrap_or_default())) " Nada foi alterado." }
                     }
                     @if let Some(n) = &x.proxima_acao { div class="prox" { b { "Próxima ação" } (n) } }
                     div class="btns" {
@@ -449,4 +449,10 @@ pub(super) async fn agente_retomar(State(st): S, p: Painel, Path((slug, id)): Pa
         tenta!(ag::processar_org(&cli, p.org(), &d, st.agora()).await);
     }
     Redirect::to(&format!("/agentes/{slug}?execucao={id}")).into_response()
+}
+
+/// Termina a frase com ponto quando ela ainda não tem pontuação final.
+fn com_ponto(t: &str) -> String {
+    let t = t.trim_end();
+    if t.is_empty() || t.ends_with(['.', '!', '?']) { t.to_string() } else { format!("{t}.") }
 }

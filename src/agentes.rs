@@ -264,26 +264,23 @@ pub async fn processar_org(cli: &Client, org: Org, d: &Deps<'_>, agora: DateTime
     for r in &novos {
         let (inc, fluxo, lote, esperado): (i64, String, String, i32) = (r.get(0), r.get(1), r.get(2), r.get(3));
         let objetivo = format!("Conferir se os {esperado} itens do lote {lote} de {fluxo} foram confirmados e reunir evidências do incidente #{inc}.");
-        let Some(x) = cli
-            .query_opt(
-                "INSERT INTO agente_execucoes (org_id, agente, objetivo, alvo_tipo, alvo_id, passos_total, iniciada_em, proxima_acao)
-                 VALUES ($1, 'reliability', $2, 'incidente', $3, 7, $4, 'Ler o contrato do fluxo e os eventos do lote.') ON CONFLICT DO NOTHING RETURNING id",
-                &[&org.0, &objetivo, &inc, &agora],
-            )
-            .await
-            .map_err(e)?
-        else {
-            continue;
-        };
-        let id: i64 = x.get(0);
-        for (n, (titulo, ferramenta, escopo)) in PASSOS.iter().enumerate() {
-            cli.execute(
-                "INSERT INTO agente_passos (execucao_id, ordem, titulo, ferramenta, escopo) VALUES ($1, $2, $3, $4, $5)",
-                &[&id, &(n as i32 + 1), titulo, ferramenta, escopo],
-            )
-            .await
-            .map_err(e)?;
-        }
+        // Execução e os 7 passos num único comando: outro processo nunca vê a execução sem os passos.
+        let titulos: Vec<&str> = PASSOS.iter().map(|p| p.0).collect();
+        let ferramentas: Vec<&str> = PASSOS.iter().map(|p| p.1).collect();
+        let escopos: Vec<&str> = PASSOS.iter().map(|p| p.2).collect();
+        cli.query_opt(
+            "WITH x AS (
+               INSERT INTO agente_execucoes (org_id, agente, objetivo, alvo_tipo, alvo_id, passos_total, iniciada_em, proxima_acao)
+               VALUES ($1, 'reliability', $2, 'incidente', $3, 7, $4, 'Ler o contrato do fluxo e os eventos do lote.') ON CONFLICT DO NOTHING RETURNING id),
+             p AS (
+               INSERT INTO agente_passos (execucao_id, ordem, titulo, ferramenta, escopo)
+               SELECT x.id, t.ordem::int, t.titulo, t.ferramenta, t.escopo
+               FROM x, unnest($5::text[], $6::text[], $7::text[]) WITH ORDINALITY AS t(titulo, ferramenta, escopo, ordem))
+             SELECT id FROM x",
+            &[&org.0, &objetivo, &inc, &agora, &titulos, &ferramentas, &escopos],
+        )
+        .await
+        .map_err(e)?;
     }
     let ids: Vec<i64> = cli
         .query("SELECT id FROM agente_execucoes WHERE org_id = $1 AND agente = 'reliability' AND estado = 'executando' ORDER BY id LIMIT 20", &[&org.0])
@@ -432,7 +429,7 @@ async fn executar(cli: &Client, org: Org, id: i64, d: &Deps<'_>, agora: DateTime
 }
 
 async fn terminar(cli: &Client, id: i64, estado: &str, em: DateTime<Utc>, erro: Option<&str>, proxima: Option<&str>) -> Res<()> {
-    cli.execute("UPDATE agente_execucoes SET estado = $2, terminada_em = $3, erro = $4, proxima_acao = $5 WHERE id = $1", &[&id, &estado, &em, &erro, &proxima]).await.map_err(e)?;
+    cli.execute("UPDATE agente_execucoes SET estado = $2, terminada_em = $3, erro = $4, proxima_acao = $5 WHERE id = $1 AND estado = 'executando'", &[&id, &estado, &em, &erro, &proxima]).await.map_err(e)?;
     Ok(())
 }
 
