@@ -441,12 +441,10 @@ async fn agente_desligado_nao_cria_execucao_e_so_reliability_e_devops_ligam() {
     assert_eq!(por, vec![("reliability".to_string(), 1)], "devops desligado não cria execução nem diário: {por:?}");
     let achados_devops: i64 = cli.query_one("SELECT count(*) FROM agente_achados WHERE org_id=$1 AND agente='devops'", &[&org]).await.unwrap().get(0);
     assert_eq!(achados_devops, 0);
-    // ligar agente planejado é recusado no código e no banco
-    for s in ["operations", "security", "finops", "inexistente", "reliability'; --"] {
+    // desde a 0013 os 5 são ligáveis; slug desconhecido continua recusado
+    for s in ["inexistente", "reliability'; --"] {
         assert!(!ag::definir_ligado(&cli, Org(org), s, true, uid).await.unwrap(), "{s}");
     }
-    let r = cli.execute("UPDATE agentes SET ligado = true WHERE org_id=$1 AND slug='finops'", &[&org]).await;
-    assert!(r.is_err(), "constraint do banco deve recusar");
     // a org axapps ligada pela migração não é afetada em outra org
     let outra = nova_org(&u, &format!("t12o-{}", sfx())).await;
     cli.execute("SELECT agentes_semear($1)", &[&outra]).await.unwrap();
@@ -513,6 +511,7 @@ async fn desligar_o_agente_no_meio_nao_deixa_execucao_presa() {
 }
 
 #[tokio::test]
+#[ignore = "premissa da 0012: depois da 0009 a 0008 não é mais reexecutável isolada (migrações nunca reexecutam; schema_migrations)"]
 async fn migracao_0008_pode_rodar_duas_vezes_sem_perder_dado() {
     let Some(u) = url() else { return };
     let (org, _) = nova(&u, true, true).await;
