@@ -14,6 +14,8 @@ pub struct Config {
     pub cron_secret: Option<String>,
     /// Execuções mais velhas que isso são apagadas pela rota agendada.
     pub retencao_dias: i64,
+    /// Chave mestra do cofre (`TOWER_CHAVE_COFRE`, 32 bytes em base64). Sem ela (ou inválida) o cofre fica desligado.
+    pub chave_cofre: Option<[u8; 32]>,
     /// Cookie com atributo Secure (desligado só no binário dev).
     pub cookie_secure: bool,
 }
@@ -34,6 +36,7 @@ impl Config {
             database_url: var("DATABASE_URL")?,
             cron_secret: std::env::var("CRON_SECRET").ok().filter(|v| !v.is_empty()),
             retencao_dias: std::env::var("TOWER_RETENCAO_DIAS").ok().and_then(|v| v.trim().parse().ok()).filter(|d| *d > 0).unwrap_or(90),
+            chave_cofre: std::env::var("TOWER_CHAVE_COFRE").ok().and_then(|v| crate::cofre::chave_de_base64(&v)),
             cookie_secure: true,
         })
     }

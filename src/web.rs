@@ -2,6 +2,8 @@
 
 use crate::alertas::{self, Notificador};
 use crate::conciliacao;
+use crate::ferramentas::github;
+use crate::mcp;
 use crate::dados::{self, ErroIngest, Org, Papel, Rodar};
 use crate::{agenda, auth, config::Config, db::{Bootstrap, Db}, estilo::CSS, svg, tempo};
 use axum::{
@@ -25,6 +27,8 @@ use std::sync::Arc;
 pub const LIMITE_CORPO: usize = 4 * 1024 * 1024;
 /// Corpo do login: só uma senha.
 pub const LIMITE_LOGIN: usize = 4 * 1024;
+/// Corpo do `POST /mcp`: uma chamada JSON-RPC pequena.
+pub const LIMITE_MCP: usize = 64 * 1024;
 
 /// Relógio do painel; os testes injetam um para vencer a janela de um lote sem esperar.
 pub type Relogio = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
@@ -34,6 +38,8 @@ pub struct Estado {
     pub db: Db,
     pub notificador: Arc<dyn Notificador>,
     pub relogio: Relogio,
+    /// Cliente de leitura do GitHub (base oficial; os testes apontam para um servidor falso).
+    pub github: github::Cliente,
 }
 
 impl Estado {
@@ -48,7 +54,16 @@ impl Estado {
             Ok(c) => (c.database_url.clone(), Some(Bootstrap { email: c.admin_email.clone(), senha: c.senha.clone(), token: c.token.clone() })),
             Err(_) => (String::new(), None),
         };
-        Arc::new(Estado { cfg, db: Db::com_bootstrap(&url, boot), notificador, relogio })
+        Arc::new(Estado { cfg, db: Db::com_bootstrap(&url, boot), notificador, relogio, github: github::Cliente::oficial() })
+    }
+    /// Só para testes: troca a base do GitHub (servidor falso local).
+    pub fn com_github(cfg: Result<Config, String>, base: &str) -> Arc<Estado> {
+        let mut e = Self::novo(cfg);
+        Arc::get_mut(&mut e).expect("estado recém-criado").github = github::Cliente::com_base(base);
+        e
+    }
+    fn chave_cofre(&self) -> Option<&[u8; 32]> {
+        self.cfg.as_ref().ok().and_then(|c| c.chave_cofre.as_ref())
     }
     fn cfg(&self) -> &Config {
         self.cfg.as_ref().expect("guarda garante config")
@@ -82,6 +97,14 @@ pub fn router(estado: Arc<Estado>) -> Router {
         .route("/incidentes", get(incidentes_pagina))
         .route("/incidentes/{id}", get(incidente_pagina))
         .route("/incidentes/{id}/encerrar", post(incidente_encerrar))
+        .route("/conexoes", get(conexoes::lista))
+        .route("/conexoes/nova/github", get(conexoes::nova_form).post(conexoes::nova_criar))
+        .route("/conexoes/nova/github/{id}/repos", get(conexoes::repos_form).post(conexoes::repos_salvar))
+        .route("/conexoes/nova/github/{id}/testar", get(conexoes::testar_form).post(conexoes::testar))
+        .route("/conexoes/{id}", get(conexoes::detalhe))
+        .route("/conexoes/{id}/girar", post(conexoes::girar))
+        .route("/conexoes/{id}/revogar", post(conexoes::revogar))
+        .route("/mcp", post(mcp_post.layer(DefaultBodyLimit::max(LIMITE_MCP))))
         .route("/api/ingest", post(api_ingest))
         .route("/api/lotes", post(api_lote))
         .route("/api/confirmacoes", post(api_confirmacao))
@@ -165,7 +188,7 @@ async fn guarda(State(st): S, req: Request, next: Next) -> Response {
 fn escopo_da_rota(caminho: &str) -> Option<&'static str> {
     match caminho {
         "/api/ingest" | "/api/lotes" | "/api/confirmacoes" => Some("ingest"),
-        "/api/agente/estado" => Some("leitura"),
+        "/api/agente/estado" | "/mcp" => Some("leitura"),
         c if c.starts_with("/api/agente/comandos/") => Some("comandos"),
         _ => None,
     }
@@ -254,7 +277,7 @@ async fn guarda_interna(st: Arc<Estado>, mut req: Request, next: Next) -> Respon
         if !bearer.is_some_and(|t| auth::iguais(t, segredo)) {
             return json_erro(StatusCode::UNAUTHORIZED, "token inválido");
         }
-    } else if caminho.starts_with("/api/") {
+    } else if caminho.starts_with("/api/") || caminho == "/mcp" {
         let Some(t) = bearer.filter(|t| !t.is_empty()) else {
             return json_erro(StatusCode::UNAUTHORIZED, "token inválido");
         };
@@ -383,6 +406,7 @@ fn icone_nav(nome: &str) -> Markup {
         "chave" => r#"<circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M16 7l3 3M14 9l2 2"/>"#,
         "pessoas" => r#"<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c0-3.6 2.9-6 6.5-6s6.5 2.4 6.5 6M16 4.8a3.5 3.5 0 010 6.4M18 14.4c2 .8 3.5 2.6 3.5 5.6"/>"#,
         "lista" => r#"<path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/>"#,
+        "conexoes" => r#"<path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 01-12 0zM12 17v4"/>"#,
         "alerta" => r#"<path d="M12 3.5l9.5 16.5h-19zM12 10v4.5M12 17.2h.01"/>"#,
         "comandos" => r#"<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M7.5 9.5l3 2.5-3 2.5M13 15h4"/>"#,
         _ => r#"<path d="M14 4h4a2 2 0 012 2v12a2 2 0 01-2 2h-4M10 16l-4-4 4-4M6 12h10"/>"#,
@@ -445,7 +469,7 @@ fn pagina(ctx: Option<&Painel>, titulo: &str, ativo: &str, corpo: Markup) -> Mar
                     nav aria-label="Principal" {
                         (item("/", "geral", "Visão geral")) (item("/analises", "analises", "Análises")) (item("/incidentes", "alerta", "Incidentes")) (item("/comandos", "comandos", "Comandos"))
                         @if ctx.is_some_and(|c| c.info.papel == Papel::Dono) {
-                            (item("/config/tokens", "chave", "Tokens")) (item("/config/membros", "pessoas", "Membros")) (item("/auditoria", "lista", "Auditoria"))
+                            (item("/conexoes", "conexoes", "Conexões")) (item("/config/tokens", "chave", "Tokens")) (item("/config/membros", "pessoas", "Membros")) (item("/auditoria", "lista", "Auditoria"))
                         }
                     }
                     form class="sair" method="post" action="/sair" { button type="submit" { (icone_nav("sair")) "Sair" } }
@@ -504,6 +528,8 @@ macro_rules! tenta {
         }
     };
 }
+
+mod conexoes;
 
 // ---------- login ----------
 
@@ -1598,6 +1624,31 @@ async fn auditoria_pagina(State(st): S, p: Painel) -> Response {
 }
 
 // ---------- API do agente ----------
+
+/// Servidor MCP (`POST /mcp`): o token (escopo `leitura`) já foi conferido pela guarda.
+async fn mcp_post(State(st): S, api: Api, corpo: Result<Bytes, BytesRejection>) -> Response {
+    let corpo = match corpo_ou_erro(corpo) {
+        Ok(c) => c,
+        Err(r) => return *r,
+    };
+    let cli = match st.db.client().await {
+        Ok(c) => c,
+        Err(m) => return json_erro_interno(&m),
+    };
+    let n = match mcp::contar_chamada(&cli, api.token_id, st.agora().timestamp().div_euclid(60)).await {
+        Ok(n) => n,
+        Err(m) => return json_erro_interno(&m),
+    };
+    if n > mcp::LIMITE_POR_MINUTO {
+        let mut r = json_erro(StatusCode::TOO_MANY_REQUESTS, "limite de 60 chamadas por minuto por token");
+        r.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
+        return r;
+    }
+    match mcp::tratar(&cli, api.org, &corpo).await {
+        mcp::Saida::Aceito => StatusCode::ACCEPTED.into_response(),
+        mcp::Saida::Json(v) => axum::Json(v).into_response(),
+    }
+}
 
 fn corpo_ou_erro(c: Result<Bytes, BytesRejection>) -> Result<Bytes, Box<Response>> {
     c.map_err(|r| {

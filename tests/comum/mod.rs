@@ -22,6 +22,7 @@ pub fn cfg(db: &str) -> Config {
         database_url: db.into(),
         cron_secret: Some(CRON.into()),
         retencao_dias: 90,
+        chave_cofre: None,
         cookie_secure: true,
     }
 }
