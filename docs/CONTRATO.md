@@ -15,11 +15,17 @@ Corpo:
                    "status": "sucesso" | "falha" | "rodando" | "pulada",
                    "codigo_saida": 0 | null, "log_final": "<últimas 200 linhas, máx 64 KiB>",
                    "arquivo": "/caminho/do/log" } ],
-  "batimentos": [ { "fluxo": "axapps-atendente", "visto_em": "2026-11-30T10:05:00-03:00" } ] }
+  "batimentos": [ { "fluxo": "axapps-atendente", "visto_em": "2026-11-30T10:05:00-03:00" } ],
+  "mudancas": [ { "projeto": "axapps", "sha": "a1b2c3d", "em": "2026-11-30T08:40:00-03:00", "mensagem": "ajusta o diario (ate 120 caracteres)" } ] }
 - fluxos: upsert por slug (não apaga campos do painel: pausado, notas). `descricao` é opcional: quando vem (não vazia), sobrescreve a do painel; quando falta, mantém a existente.
 - execucoes: upsert por chave (rodando -> sucesso/falha atualiza a mesma linha).
 - batimentos: atualiza ultimo_batimento do fluxo (fluxos sem marcador de execução).
-Resposta 200: { "fluxos": n, "execucoes": n, "batimentos": n, "ignoradas": n }. Corpo inválido: 400 com { "erro": "..." }.
+- mudancas: commits recentes do diretório do fluxo, lidos pelo agente com `git -C <dir> log --since=30.days --no-merges`
+  (diretório do `cd <dir>` do `comando`; sem `cd`, o do `log_glob` subindo até achar `.git`). Só projeto, `sha` (7 caracteres),
+  data e mensagem (redigida, até 120 caracteres): sem autor nem e-mail. Upsert por (organização, projeto, sha). O agente
+  manda em POSTs de até 200 e guarda no estado a chave `mudanca:<projeto>:<sha>` para não reenviar.
+  Os Reliability e DevOps usam como hipótese de baixa confiança, nunca como causa.
+Resposta 200: { "fluxos": n, "execucoes": n, "batimentos": n, "mudancas": n, "ignoradas": n }. Corpo inválido: 400 com { "erro": "..." }.
 Validação (400 com o motivo): no máximo 500 itens (fluxos + execuções + batimentos) por requisição; `slug` só `[a-z0-9-]`,
 até 128 caracteres; `nome` até 128; `inicio`/`visto_em` até 5 min à frente do relógio do painel; `fim` não anterior a `inicio`.
 `log_final` acima de 64 KiB é cortado (fica o final).
@@ -53,6 +59,8 @@ Regra determinística (sem IA), avaliada ao receber confirmação e na rota agen
 - até a janela vencer, o lote aparece como "Aguardando confirmação" (não é incidente);
 - encerrar à mão (`POST /incidentes/{id}/encerrar`, papel operador ou dono, nota obrigatória) grava `encerrado_manual` e a
   auditoria `incidente_encerrado`; depois disso o lote não reabre nem recupera;
+- execução com status `falha` abre um incidente `falhou` (um aberto por fluxo, mesmo índice do `atrasado`); a próxima execução
+  `sucesso` do fluxo o marca `recuperado` (recuperação comprovada). O aviso por e-mail segue a regra abaixo (abertura e recuperação);
 - os alertas de atraso de fluxo são incidentes `atrasado` (a tabela `alertas` da 0005 foi migrada e não recebe mais gravações).
 Telas: `/incidentes` e `/incidentes/{id}` (esperado, confirmado, faltando, os 8 primeiros caracteres de cada hash que falta, linha do tempo).
 
@@ -82,7 +90,7 @@ Comandos pendentes (não confirmados) e ainda dentro da validade (1 h após a cr
 
 ## GET|POST /api/tarefas/verificar
 Rota do cron do painel, não do agente: exige `Authorization: Bearer $CRON_SECRET` (o token do agente não vale aqui; sem
-`CRON_SECRET` configurado: 503). Resposta 200: { "atrasados": n, "abertos": n, "resolvidos": n, "comandos_expirados": n, "execucoes_apagadas": n, "lotes_abertos": n, "lotes_recuperados": n }.
+`CRON_SECRET` configurado: 503). Resposta 200: { "atrasados": n, "abertos": n, "resolvidos": n, "comandos_expirados": n, "execucoes_apagadas": n, "lotes_abertos": n, "lotes_recuperados": n, "falhas_abertas": n, "falhas_recuperadas": n }.
 
 ## POST /api/agente/comandos/{id}/confirmar
 Corpo: { "ok": true, "detalhe": "pid 1234" }. Marca o comando como entregue. 200 { "id": 12 }. Id inexistente: 404.

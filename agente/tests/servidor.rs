@@ -150,7 +150,11 @@ fn estado_nao_reenvia_o_que_nao_mudou() {
     assert_eq!(bin(&["sincronizar"], &cfg, &estado).status.code(), Some(0));
     assert_eq!(bin(&["sincronizar"], &cfg, &estado).status.code(), Some(0));
     let rs = f.reqs.lock().unwrap().clone();
-    let ings: Vec<_> = rs.iter().filter(|r| r.caminho == "/api/ingest").collect();
+    let todos: Vec<_> = rs.iter().filter(|r| r.caminho == "/api/ingest").collect();
+    let mud = |r: &Req| serde_json::from_str::<serde_json::Value>(&r.corpo).unwrap()["mudancas"].as_array().map_or(0, |a| a.len());
+    // commits vão em POST próprio (fluxos vazios) e só uma vez: o 2º sincronizar não os reenvia
+    let (so_mud, ings): (Vec<_>, Vec<_>) = todos.into_iter().partition(|r| mud(r) > 0);
+    assert!(so_mud.len() <= 1, "mudancas reenviadas");
     assert_eq!(ings.len(), 2);
     let n = |r: &Req| serde_json::from_str::<serde_json::Value>(&r.corpo).unwrap()["execucoes"].as_array().unwrap().len();
     assert!(n(ings[0]) >= 4);

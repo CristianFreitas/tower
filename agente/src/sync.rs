@@ -10,6 +10,8 @@ use std::time::Duration;
 
 /// 40 x 64 KiB de log = 2,6 MB por POST, abaixo do limite de 4 MB do painel (Vercel corta em 4,5 MB).
 pub const LOTE: usize = 40;
+/// Commits por POST (o painel aceita até 500 itens por requisição).
+pub const LOTE_MUDANCAS: usize = 200;
 
 #[derive(Debug, Deserialize, Default)]
 pub struct Estado {
@@ -184,6 +186,13 @@ pub fn sincronizar(cfg: &Config, estado_path: &Path) -> Result<String, String> {
     let v = parse::varrer(cfg, agora);
     let enviados = carregar_enviados(estado_path);
     let mut novo: BTreeMap<String, String> = BTreeMap::new();
+    let mudancas = crate::mudancas::coletar(cfg);
+    // commits já enviados que ainda estão na janela de 30 dias continuam marcados
+    for m in &mudancas {
+        if let Some(v) = enviados.get(&m.chave()) {
+            novo.insert(m.chave(), v.clone());
+        }
+    }
     let mut pendentes: Vec<&Execucao> = Vec::new();
     for e in &v.execucoes {
         let imp = impressao(e);
@@ -216,6 +225,18 @@ pub fn sincronizar(cfg: &Config, estado_path: &Path) -> Result<String, String> {
     }
     salvar_enviados(estado_path, &novo)?;
 
+    // Mudanças (commits): POSTs de até 200, só as que o estado ainda não tem.
+    let mut n_mud = 0;
+    let pend_mud: Vec<_> = mudancas.into_iter().filter(|m| !novo.contains_key(&m.chave())).collect();
+    for bloco in pend_mud.chunks(LOTE_MUDANCAS) {
+        post(cfg, "/api/ingest", &json!({"fluxos": [], "execucoes": [], "batimentos": [], "mudancas": bloco}), 30)?;
+        for m in bloco {
+            novo.insert(m.chave(), "1".to_string());
+            n_mud += 1;
+        }
+        salvar_enviados(estado_path, &novo)?;
+    }
+
     let est = buscar_estado(cfg, 10)?;
     let mut rodados = 0;
     let disp_path = disparados_path(estado_path);
@@ -241,7 +262,7 @@ pub fn sincronizar(cfg: &Config, estado_path: &Path) -> Result<String, String> {
         post(cfg, &format!("/api/agente/comandos/{}/confirmar", c.id), &json!({"ok": ok, "detalhe": detalhe}), 10)?;
     }
     Ok(format!(
-        "execucoes enviadas: {n_exec}; batimentos: {}; comandos executados: {rodados}",
+        "execucoes enviadas: {n_exec}; batimentos: {}; mudancas enviadas: {n_mud}; comandos executados: {rodados}",
         v.batimentos.len()
     ))
 }
