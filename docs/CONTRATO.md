@@ -26,7 +26,7 @@ Corpo:
   manda em POSTs de até 200 e guarda no estado a chave `mudanca:<projeto>:<sha>` para não reenviar.
   Os Reliability e DevOps usam como hipótese de baixa confiança, nunca como causa.
 Resposta 200: { "fluxos": n, "execucoes": n, "batimentos": n, "mudancas": n, "ignoradas": n }. Corpo inválido: 400 com { "erro": "..." }.
-Validação (400 com o motivo): no máximo 500 itens (fluxos + execuções + batimentos) por requisição; `slug` só `[a-z0-9-]`,
+Validação (400 com o motivo): no máximo 500 itens (fluxos + execuções + batimentos + mudanças) por requisição; `slug` só `[a-z0-9-]`,
 até 128 caracteres; `nome` até 128; `inicio`/`visto_em` até 5 min à frente do relógio do painel; `fim` não anterior a `inicio`.
 `log_final` acima de 64 KiB é cortado (fica o final).
 A chave da execução é única por fluxo: a mesma `chave` em outro fluxo é outra execução. Um "rodando" que chega depois de
