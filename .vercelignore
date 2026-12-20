@@ -4,3 +4,4 @@ tasks/
 docs/
 tests/
 .logs/
+.env*
