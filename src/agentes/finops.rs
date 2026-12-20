@@ -254,15 +254,7 @@ fn texto_dimensao(nome: &str, real: String, proj: String, teto: String) -> Strin
 async fn orcamento(cli: &Client, org: Org, c: &Contexto) -> Result<Saida, Falha> {
     let usos = crate::orcamento::uso_do_mes(cli, org, c.agora).await.map_err(banco)?;
     if usos.is_empty() {
-        let mut s = Saida::ok("nenhum fluxo tem orçamento definido".into());
-        s.achados.push(NovoAchado {
-            gravidade: "info",
-            titulo: "Orçamento: nenhum fluxo tem teto definido".into(),
-            detalhe: "Defina o orçamento mensal em US$ e em minutos no detalhe de cada fluxo; o FinOps avisa ao chegar em 80% da projeção e ao estourar o gasto real.".into(),
-            fluxo: None,
-            chave: "orcamento".into(),
-        });
-        return Ok(s);
+        return Ok(Saida::ok("nenhum fluxo tem orçamento definido".into()));
     }
     let (mut estourou, mut atencao) = (0, 0);
     let mut s = Saida::ok(String::new());
