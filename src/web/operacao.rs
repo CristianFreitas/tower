@@ -221,3 +221,78 @@ pub(super) async fn inicio(State(st): S, p: Painel) -> Response {
     };
     pagina(Some(&p), "Operação", "/", corpo).into_response()
 }
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+    use chrono::{Duration, TimeZone};
+
+    fn agora() -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 12, 20, 12, 0, 0).unwrap()
+    }
+
+    fn resumo(agenda: &str, status: Option<&str>, inicio_h: i64, pausado: bool) -> dados::ResumoFluxo {
+        let a = agora();
+        dados::ResumoFluxo {
+            fluxo: dados::Fluxo {
+                slug: "f".into(),
+                nome: "F".into(),
+                descricao: String::new(),
+                projeto: String::new(),
+                agenda: agenda.into(),
+                comando: String::new(),
+                log_glob: String::new(),
+                pausado,
+                notas: String::new(),
+                ultimo_batimento: None,
+                criado_em: a - Duration::days(10),
+            },
+            ultimo_status: status.map(str::to_string),
+            ultimo_inicio: status.map(|_| a - Duration::hours(inicio_h)),
+            ultima_duracao: None,
+            ultimo_id: None,
+            faixa: vec![],
+            p90: None,
+        }
+    }
+
+    fn inc(lote: bool) -> conciliacao::IncidenteLinha {
+        conciliacao::IncidenteLinha {
+            id: 7,
+            fluxo: "f".into(),
+            lote: lote.then(|| "L1".into()),
+            tipo: "resultado_parcial".into(),
+            estado: "aberto".into(),
+            esperado: 120,
+            confirmado: 113,
+            aberto_em: agora(),
+            recuperado_em: None,
+        }
+    }
+
+    fn c(r: &dados::ResumoFluxo, incs: &[conciliacao::IncidenteLinha]) -> (u8, u8, &'static str) {
+        let l = classificar(r, incs, agora());
+        (l.grupo, l.peso, l.chave)
+    }
+
+    #[test]
+    fn classifica_cada_estado_da_fila() {
+        assert_eq!(c(&resumo("", Some("sucesso"), 1, false), &[]), (2, 0, "ok"));
+        assert_eq!(c(&resumo("", Some("falha"), 1, false), &[]), (0, 0, "falhou"));
+        assert_eq!(c(&resumo("0 6 * * *", Some("sucesso"), 20, false), &[]), (0, 2, "vencido"));
+        assert_eq!(c(&resumo("", Some("rodando"), 5, false), &[]), (1, 0, "velho"));
+        assert_eq!(c(&resumo("", Some("rodando"), 0, false), &[]), (1, 1, "aguardando"));
+        assert_eq!(c(&resumo("", None, 0, false), &[]), (1, 2, "aguardando"));
+        assert_eq!(c(&resumo("0 * * * *", Some("falha"), 5, true), &[]), (2, 0, "pausado"));
+    }
+
+    #[test]
+    fn incidente_de_lote_vira_parcial_e_so_ele() {
+        let r = resumo("", Some("sucesso"), 1, false);
+        assert_eq!(c(&r, &[inc(true)]), (0, 1, "parcial"));
+        // incidente sem lote (atrasado) não muda a classificação por execução
+        assert_eq!(c(&r, &[inc(false)]), (2, 0, "ok"));
+        // falha vence o parcial: o agente precisa ver o erro primeiro
+        assert_eq!(c(&resumo("", Some("falha"), 1, false), &[inc(true)]), (0, 0, "falhou"));
+    }
+}
