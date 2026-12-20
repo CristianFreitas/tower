@@ -1,4 +1,4 @@
-//! 0014, modo demonstração: org `demo` semeada pela migração (reexecutável), aberta a todo usuário como leitor virtual,
+//! 0014, modo demonstração: org `demo` semeada por `demo::semear` (idempotente; a migração 0010 só cria esquema), aberta a todo usuário como leitor virtual,
 //! sem nenhuma escrita (403) e fora da verificação agendada e dos agentes.
 mod comum;
 
@@ -17,8 +17,13 @@ async fn org_demo(c: &tokio_postgres::Client) -> i64 {
     c.query_one("SELECT id FROM organizacoes WHERE slug = 'demo' AND demo", &[]).await.expect("org demo semeada").get(0)
 }
 
-fn sql(arq: &str) -> String {
-    std::fs::read_to_string(format!("{}/migrations/{arq}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+/// Banco próprio com a demo semeada: a org demo aparece no seletor de todo usuário e não pode vazar para os testes antigos.
+async fn base_com_demo(base: &str) -> String {
+    let u = banco_novo(base).await;
+    garantir_base(&u).await;
+    let c = direto(&u).await;
+    tower_panel::demo::semear(&c).await.expect("semear a demo");
+    u
 }
 
 async fn contagens(c: &tokio_postgres::Client, org: i64) -> Vec<i64> {
@@ -30,12 +35,15 @@ async fn contagens(c: &tokio_postgres::Client, org: i64) -> Vec<i64> {
 }
 
 #[tokio::test]
-async fn migracao_0010_semeia_a_demo_sem_membros_e_pode_rodar_de_novo() {
+async fn migracao_0010_so_cria_esquema_e_a_semente_e_idempotente_e_rejuvenesce() {
     let Some(u) = url() else { return };
     let nova = banco_novo(&u).await;
     let c = direto(&nova).await;
     let mut c2 = direto(&nova).await;
     tower_panel::db::migrar(&mut c2).await.expect("migrar banco novo");
+    let n: i64 = c.query_one("SELECT count(*) FROM organizacoes WHERE slug = 'demo'", &[]).await.unwrap().get(0);
+    assert_eq!(n, 0, "a migração não semeia a demo");
+    tower_panel::demo::semear(&c).await.expect("semear");
     let org = org_demo(&c).await;
     let antes = contagens(&c, org).await;
     assert_eq!(antes[0], 11, "11 fluxos fictícios");
@@ -44,18 +52,26 @@ async fn migracao_0010_semeia_a_demo_sem_membros_e_pode_rodar_de_novo() {
     assert_eq!(membros, 0, "ninguém é membro da demo");
     let ligados: i64 = c.query_one("SELECT count(*) FROM agentes WHERE org_id = $1 AND ligado", &[&org]).await.unwrap().get(0);
     assert_eq!(ligados, 5);
-    // rodar o arquivo de novo (a mão, ou depois de um deploy parcial) não duplica nem falha
-    c.batch_execute(&sql("0010_demo.sql")).await.expect("0010 reexecutada");
-    c.batch_execute(&sql("0010_demo.sql")).await.expect("0010 reexecutada de novo");
+    // semear de novo, e a migração reexecutada, não duplicam nem falham
+    tower_panel::demo::semear(&c).await.expect("semear de novo");
+    c.batch_execute(&std::fs::read_to_string(format!("{}/migrations/0010_demo.sql", env!("CARGO_MANIFEST_DIR"))).unwrap()).await.expect("0010 reexecutada");
+    assert_eq!(org_demo(&c).await, org, "mesma organização");
     assert_eq!(contagens(&c, org).await, antes);
-    let orgs_demo: i64 = c.query_one("SELECT count(*) FROM organizacoes WHERE slug = 'demo'", &[]).await.unwrap().get(0);
-    assert_eq!(orgs_demo, 1);
+    // envelhecida (última execução com mais de 2 dias): refaz com horários novos
+    c.execute("UPDATE execucoes SET inicio = inicio - interval '3 days', fim = fim - interval '3 days' WHERE org_id = $1", &[&org]).await.unwrap();
+    tower_panel::demo::semear(&c).await.expect("semear envelhecida");
+    let org2 = org_demo(&c).await;
+    let recente: bool = c.query_one("SELECT max(inicio) > now() - interval '1 day' FROM execucoes WHERE org_id = $1", &[&org2]).await.unwrap().get(0);
+    assert!(recente, "execuções refeitas relativas a agora");
+    assert_eq!(contagens(&c, org2).await, antes);
+    let n: i64 = c.query_one("SELECT count(*) FROM organizacoes WHERE slug = 'demo'", &[]).await.unwrap().get(0);
+    assert_eq!(n, 1);
 }
 
 #[tokio::test]
 async fn qualquer_usuario_entra_na_demo_como_leitor_e_nao_vira_membro() {
     let Some(u) = url() else { return };
-    garantir_base(&u).await;
+    let u = base_com_demo(&u).await;
     let c = direto(&u).await;
     let demo = org_demo(&c).await;
     let app = router(Estado::novo(Ok(cfg(&u))));
@@ -94,7 +110,7 @@ async fn qualquer_usuario_entra_na_demo_como_leitor_e_nao_vira_membro() {
 #[tokio::test]
 async fn escrita_na_demo_da_403_mesmo_para_dono_de_outra_org() {
     let Some(u) = url() else { return };
-    garantir_base(&u).await;
+    let u = base_com_demo(&u).await;
     let c = direto(&u).await;
     let demo = org_demo(&c).await;
     let app = router(Estado::novo(Ok(cfg(&u))));
@@ -132,7 +148,7 @@ async fn escrita_na_demo_da_403_mesmo_para_dono_de_outra_org() {
 #[tokio::test]
 async fn verificacao_agendada_nao_roda_agentes_nem_mexe_na_demo() {
     let Some(u) = url() else { return };
-    garantir_base(&u).await;
+    let u = base_com_demo(&u).await;
     let c = direto(&u).await;
     let demo = org_demo(&c).await;
     // envelhece a última execução de cada agente da demo: numa org comum isso faria os periódicos rodarem de novo

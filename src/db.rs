@@ -108,6 +108,9 @@ impl Db {
             Err(_) => pool.get().await.map_err(|e| format!("banco indisponível: {}", cadeia(&e)))?,
         };
         migrar(&mut cli).await?;
+        if std::env::var("TOWER_DEMO").is_ok_and(|v| v.trim() == "1") {
+            crate::demo::semear(&cli).await?;
+        }
         if let Some(b) = &self.bootstrap {
             crate::dados::bootstrap(&mut cli, &b.email, &b.senha, &b.token, crate::auth::hash_senha).await?;
         }
