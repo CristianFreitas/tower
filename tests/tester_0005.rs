@@ -306,7 +306,7 @@ async fn t9_migracao_sobre_banco_de_producao() {
     let e: bool = d.query_one("SELECT expira_em > now() FROM comandos", &[]).await.unwrap().get(0);
     assert!(e, "comando antigo pendente ganha 1 h de validade");
     let v: Vec<String> = d.query("SELECT versao FROM schema_migrations ORDER BY versao", &[]).await.unwrap().iter().map(|r| r.get(0)).collect();
-    assert_eq!(v, vec!["0001", "0002_seguro", "0003_multiempresa", "0004_conciliacao", "0005_cofre", "0006_demo", "0007_agentes", "0008_achados", "0009_especialistas"]);
+    assert_eq!(v, vec!["0001", "0002_seguro", "0003_multiempresa", "0004_conciliacao", "0005_cofre", "0006_demo", "0007_agentes", "0008_achados", "0009_especialistas", "0010_demo"]);
     // chave repetida entre fluxos agora vale; no mesmo fluxo não
     let axa = "(SELECT id FROM organizacoes WHERE slug='axapps')";
     d.batch_execute(&format!("INSERT INTO execucoes (org_id,chave,fluxo,inicio,status) VALUES ({axa},'k1','b',now(),'sucesso')")).await.unwrap();

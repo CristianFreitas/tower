@@ -864,15 +864,16 @@ pub async fn criar_sessao(cli: &Client, usuario_id: i64, org: Org, validade_s: i
 }
 
 /// Sessão existente, não revogada, não vencida e cujo usuário ainda é membro da organização ativa.
+/// Na organização demo qualquer usuário entra, como leitor virtual (sem virar membro): nunca pode escrever.
 pub async fn sessao_info(cli: &Client, id: &str) -> Res<Option<SessaoInfo>> {
     let Some(r) = cli
         .query_opt(
             "SELECT s.usuario_id, u.email, s.org_id, o.nome, m.papel, o.demo
              FROM sessoes s
              JOIN usuarios u ON u.id = s.usuario_id
-             JOIN membros m ON m.usuario_id = s.usuario_id AND m.org_id = s.org_id
              JOIN organizacoes o ON o.id = s.org_id
-             WHERE s.id=$1 AND s.revogada_em IS NULL AND s.expira_em > now()",
+             LEFT JOIN membros m ON m.usuario_id = s.usuario_id AND m.org_id = s.org_id
+             WHERE s.id=$1 AND s.revogada_em IS NULL AND s.expira_em > now() AND (m.usuario_id IS NOT NULL OR o.demo)",
             &[&id],
         )
         .await
@@ -881,17 +882,21 @@ pub async fn sessao_info(cli: &Client, id: &str) -> Res<Option<SessaoInfo>> {
         return Ok(None);
     };
     let usuario_id: i64 = r.get(0);
-    let papel: String = r.get(4);
-    let orgs = orgs_do_usuario(cli, usuario_id).await?.into_iter().map(|(i, n, _)| (i, n)).collect();
-    Ok(Some(SessaoInfo {
-        usuario_id,
-        email: r.get(1),
-        org: Org(r.get(2)),
-        org_nome: r.get(3),
-        papel: Papel::de_texto(&papel).unwrap_or(Papel::Leitor),
-        orgs,
-        demo: r.get(5),
-    }))
+    let demo: bool = r.get(5);
+    let papel: Option<String> = r.get(4);
+    let papel = if demo { Papel::Leitor } else { papel.as_deref().and_then(Papel::de_texto).unwrap_or(Papel::Leitor) };
+    let mut orgs: Vec<(i64, String)> = orgs_do_usuario(cli, usuario_id).await?.into_iter().map(|(i, n, _)| (i, n)).collect();
+    for (i, n) in orgs_demo(cli).await? {
+        if !orgs.iter().any(|(o, _)| *o == i) {
+            orgs.push((i, n));
+        }
+    }
+    Ok(Some(SessaoInfo { usuario_id, email: r.get(1), org: Org(r.get(2)), org_nome: r.get(3), papel, orgs, demo }))
+}
+
+/// Organizações de demonstração (abertas a todo usuário logado, só leitura).
+pub async fn orgs_demo(cli: &Client) -> Res<Vec<(i64, String)>> {
+    Ok(cli.query("SELECT id, nome FROM organizacoes WHERE demo ORDER BY id", &[]).await.map_err(e)?.iter().map(|r| (r.get(0), r.get(1))).collect())
 }
 
 /// Organizações do usuário (id, nome, papel), pela ordem de id.
@@ -913,7 +918,7 @@ pub async fn trocar_org_sessao(cli: &Client, sessao_id: &str, usuario_id: i64, o
     Ok(cli
         .execute(
             "UPDATE sessoes SET org_id=$3 WHERE id=$1 AND usuario_id=$2 AND revogada_em IS NULL
-               AND EXISTS (SELECT 1 FROM membros WHERE usuario_id=$2 AND org_id=$3)",
+               AND (EXISTS (SELECT 1 FROM membros WHERE usuario_id=$2 AND org_id=$3) OR EXISTS (SELECT 1 FROM organizacoes WHERE id=$3 AND demo))",
             &[&sessao_id, &usuario_id, &org_id],
         )
         .await
@@ -1296,7 +1301,7 @@ pub async fn auditoria(cli: &Client, org: Org) -> Res<Vec<AuditLinha>> {
         .collect())
 }
 
-/// Organizações existentes (para a verificação agendada, que percorre todas).
+/// Organizações reais (para a verificação agendada, que percorre todas menos as de demonstração).
 pub async fn todas_orgs(cli: &Client) -> Res<Vec<Org>> {
-    Ok(cli.query("SELECT id FROM organizacoes ORDER BY id", &[]).await.map_err(e)?.iter().map(|r| Org(r.get(0))).collect())
+    Ok(cli.query("SELECT id FROM organizacoes WHERE NOT demo ORDER BY id", &[]).await.map_err(e)?.iter().map(|r| Org(r.get(0))).collect())
 }

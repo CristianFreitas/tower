@@ -358,6 +358,11 @@ async fn guarda_interna(st: Arc<Estado>, mut req: Request, next: Next) -> Respon
         if caminho != "/login" && !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS) && !mesma_origem(h) {
             return texto(StatusCode::FORBIDDEN, "origem não permitida");
         }
+        // Organização de demonstração: nenhuma escrita, nem de dono de outra organização (só sair e trocar de org).
+        let escrita = !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
+        if escrita && !matches!(caminho.as_str(), "/login" | "/sair" | "/org/trocar") && req.extensions().get::<Painel>().is_some_and(|p| p.info.demo) {
+            return pagina_erro(StatusCode::FORBIDDEN, "Esta é a demonstração: os dados são fictícios e nada pode ser alterado aqui. Troque de organização para agir.");
+        }
     }
     next.run(req).await
 }
@@ -515,6 +520,7 @@ fn pagina(ctx: Option<&Painel>, titulo: &str, ativo: &str, corpo: Markup) -> Mar
                         }
                     }
                 }
+                @if ctx.is_some_and(|c| c.info.demo) { (crate::demo::faixa()) }
                 main id="conteudo" class="conteudo" { (corpo) }
             }
         }

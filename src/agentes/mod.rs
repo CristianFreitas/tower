@@ -610,7 +610,7 @@ pub async fn processar_org_com_teto(cli: &Client, org: Org, d: &Deps<'_>, agora:
 
 /// Todas as organizações com algum agente ligado (rota agendada). O teto de tempo vale para a chamada inteira.
 pub async fn processar_todas(cli: &Client, d: &Deps<'_>, agora: DateTime<Utc>) -> Res<usize> {
-    let orgs: Vec<i64> = cli.query("SELECT DISTINCT org_id FROM agentes WHERE ligado", &[]).await.map_err(e)?.iter().map(|r| r.get(0)).collect();
+    let orgs: Vec<i64> = cli.query("SELECT DISTINCT a.org_id FROM agentes a JOIN organizacoes o ON o.id = a.org_id WHERE a.ligado AND NOT o.demo", &[]).await.map_err(e)?.iter().map(|r| r.get(0)).collect();
     let inicio = Instant::now();
     let mut n = 0;
     for o in orgs {

@@ -8,6 +8,7 @@ pub mod conciliacao;
 pub mod cofre;
 pub mod config;
 pub mod dados;
+pub mod demo;
 pub mod db;
 pub mod estilo;
 pub mod ferramentas;
