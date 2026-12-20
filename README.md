@@ -24,7 +24,7 @@ mudança nova vira o próximo arquivo e entra na lista `MIGRACOES` de `src/db.rs
 
 ## Verificação agendada
 
-`vercel.json` tem um cron a cada 5 minutos chamando `/api/tarefas/verificar` (o Vercel chama por GET; POST também
+`vercel.json` tem um cron diário (06h00 UTC, reserva; plano Hobby) chamando `/api/tarefas/verificar` (o Vercel chama por GET; POST também
 vale, ambos com `Authorization: Bearer $CRON_SECRET`). A rota abre e resolve alertas de fluxo atrasado (tabela
 `alertas`, um aberto por fluxo e tipo), encerra comandos vencidos e apaga execuções além da retenção. O aviso passa pela
 interface `Notificador` (`src/alertas.rs`); hoje só há a implementação que registra no log, o envio de e-mail fica para
@@ -71,3 +71,8 @@ cargo clippy --all-targets -- -D warnings
 A função é `api/painel.rs` (binário `painel`); `vercel.json` reescreve todas as rotas para ela. O builder Rust do
 Vercel usa `cargo-zigbuild` e `zig` (`cargo install cargo-zigbuild`; `pip install ziglang`). Configure as quatro
 variáveis no projeto do Vercel e rode `vercel deploy --prebuilt` (ou conecte o repositório).
+
+
+No plano Hobby a frequência de 5 minutos vem de fora: o crontab da máquina do agente chama
+`curl -fsS -H "Authorization: Bearer $CRON_SECRET" https://torre-fluxos.vercel.app/api/tarefas/verificar` a cada 5 minutos
+(segredo em `~/.config/tower/credenciais`, fora do git).
