@@ -170,7 +170,7 @@ pub(super) async fn conectar_pagina(State(st): S, p: Painel, h: HeaderMap) -> Re
     let base = format!("{esquema}://{dom}");
     let curl = format!("curl -X POST {base}/api/ingest \\\n  -H 'Authorization: Bearer <SEU_TOKEN_DE_INGESTAO>' \\\n  -H 'Content-Type: application/json' \\\n  -d '{{\"fluxos\":[{{\"slug\":\"meu-fluxo\",\"nome\":\"Meu fluxo\",\"agenda\":\"0 9 * * *\"}}],\"execucoes\":[{{\"chave\":\"2026-01-01T09:00\",\"fluxo\":\"meu-fluxo\",\"inicio\":\"2026-01-01T09:00:00Z\",\"fim\":\"2026-01-01T09:02:10Z\",\"status\":\"sucesso\",\"codigo_saida\":0}}]}}'");
     let batimento = format!("# no fim do job do cron: avisa que ele ainda está vivo\n0 9 * * * /caminho/do/job.sh && curl -fsS -X POST {base}/api/ingest \\\n  -H 'Authorization: Bearer <SEU_TOKEN_DE_INGESTAO>' \\\n  -H 'Content-Type: application/json' \\\n  -d \"{{\\\"batimentos\\\":[{{\\\"fluxo\\\":\\\"meu-fluxo\\\",\\\"visto_em\\\":\\\"$(date -u +%FT%TZ)\\\"}}]}}\"");
-    let agente = format!("# ~/.config/tower/agent.toml\nurl = \"{base}\"\ntoken = \"<SEU_TOKEN_DE_INGESTAO>\"\n\n# crontab: sincroniza a cada minuto\n* * * * * $HOME/.cargo/bin/tower-agent sincronizar");
+    let agente = format!("# ~/.config/tower/agent.toml\nurl = \"{base}\"\ntoken = \"<SEU_TOKEN_DE_INGESTAO>\"\n\n# crontab: sincroniza a cada 15 minutos (deixa o banco hibernar entre ciclos)\n*/15 * * * * $HOME/.cargo/bin/tower-agent sincronizar");
     let dono = p.info.papel == Papel::Dono;
     let corpo = html! {
         div class="cab" {
