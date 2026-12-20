@@ -134,7 +134,7 @@ async fn cabecalhos_de_seguranca_em_todas_as_respostas() {
         assert_eq!(r.status().as_u16(), esperado, "{uri}");
         let h = r.headers();
         assert_eq!(h["x-frame-options"], "DENY", "{uri}");
-        assert_eq!(h[header::CONTENT_SECURITY_POLICY], "default-src 'self'; style-src 'unsafe-inline'; img-src 'self' data:; form-action 'self'");
+        assert_eq!(h[header::CONTENT_SECURITY_POLICY], "default-src 'self'; style-src 'unsafe-inline'; font-src 'self'; img-src 'self' data:; form-action 'self'");
         assert!(h.contains_key("referrer-policy"));
     }
 }

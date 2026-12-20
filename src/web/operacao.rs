@@ -88,6 +88,21 @@ fn faltando_n(i: &conciliacao::IncidenteLinha) -> i32 {
     (i.esperado - i.confirmado).max(0)
 }
 
+fn linha_orfa(i: &conciliacao::IncidenteLinha, agora: DateTime<Utc>) -> Markup {
+    html! {
+        div class="fila-lin" {
+            div class="est" { (selo_estado("parcial", "parcial", "Resultado parcial")) }
+            div class="nm" { b { a href=(format!("/incidentes/{}", i.id)) { (i.fluxo) } } span { "fluxo ainda não cadastrado · incidente #" (i.id) } }
+            div class="eo" {
+                span { "Esperado " b { (i.esperado) } " itens" }
+                span { "Observado " b { (i.confirmado) } ", faltam " (faltando_n(i)) }
+            }
+            div class="pd" { b { (tempo::relativo(i.aberto_em, agora)) } small { "desde " (tempo::curto(i.aberto_em)) } }
+            div class="ac" { a class="botao pq" href=(format!("/incidentes/{}", i.id)) { "Abrir" } }
+        }
+    }
+}
+
 fn linha_html(l: &Linha, agora: DateTime<Utc>, alvo: bool) -> Markup {
     let f = &l.r.fluxo;
     let href = match l.inc {
@@ -123,9 +138,11 @@ pub(super) async fn inicio(State(st): S, p: Painel) -> Response {
     let agora = st.agora();
     let mut linhas: Vec<Linha> = resumos.iter().map(|r| classificar(r, &incs, agora)).collect();
     linhas.sort_by_key(|l| (l.grupo, l.peso, l.desde.unwrap_or(agora)));
-    let precisa = linhas.iter().filter(|l| l.grupo == 0).count();
+    // Incidente aberto cujo fluxo ainda não existe no catálogo (lote enviado antes do fluxo): continua pedindo ação.
+    let orfaos: Vec<&conciliacao::IncidenteLinha> = incs.iter().filter(|i| i.lote.is_some() && !resumos.iter().any(|r| r.fluxo.slug == i.fluxo)).collect();
+    let precisa = linhas.iter().filter(|l| l.grupo == 0).count() + orfaos.len();
     let hora = agora.with_timezone(&Sao_Paulo).format("%H:%M");
-    let titulo = if resumos.is_empty() {
+    let titulo = if resumos.is_empty() && orfaos.is_empty() {
         "Aguardando o primeiro evento".to_string()
     } else if precisa == 0 {
         "Tudo em dia".to_string()
@@ -179,7 +196,7 @@ pub(super) async fn inicio(State(st): S, p: Painel) -> Response {
         h2 { "Fila de fluxos" }
         div class="fila" {
             div class="fila-cab" { span { "Estado" } span { "Fluxo · projeto" } span { "Esperado e observado" } span { "Pendente há" } span { "Ação" } }
-            @if resumos.is_empty() {
+            @if resumos.is_empty() && orfaos.is_empty() {
                 div class="vazio-estado" {
                     b { "Nenhum fluxo recebido ainda" }
                     p { "Assim que o primeiro evento chegar, o fluxo aparece aqui. Escolha uma das formas de conectar." }
@@ -189,10 +206,15 @@ pub(super) async fn inicio(State(st): S, p: Painel) -> Response {
             @for (g, nome, nota) in grupos {
                 @let doc: Vec<&Linha> = linhas.iter().filter(|l| l.grupo == g).collect();
                 @if !doc.is_empty() {
-                    div class="grupo-fila" { span { (nome) " · " (doc.len()) } span { (nota) } }
+                    div class="grupo-fila" { span { (nome) " · " (doc.len() + if g == 0 { orfaos.len() } else { 0 }) } span { (nota) } }
+                    @if g == 0 { @for i in &orfaos { (linha_orfa(i, agora)) } }
                     @for l in doc {
                         (linha_html(l, agora, alvo.as_deref() == Some(l.r.fluxo.slug.as_str())))
                     }
+                }
+                @else if g == 0 && !orfaos.is_empty() {
+                    div class="grupo-fila" { span { (nome) " · " (orfaos.len()) } span { (nota) } }
+                    @for i in &orfaos { (linha_orfa(i, agora)) }
                 }
             }
         }
