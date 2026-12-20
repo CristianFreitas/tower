@@ -564,7 +564,7 @@ async fn passo_github(cli: &Client, org: Org, c: &Contexto, d: &Deps<'_>) -> Res
     let creds = cofre::listar(cli, org).await.map_err(banco)?;
     let Some(cred) = creds
         .iter()
-        .find(|x| x.tipo == "github" && x.ativa(agora) && x.agentes.iter().any(|a| a.eq_ignore_ascii_case(RELIABILITY)) && x.repositorios().iter().any(|r| *r == repo))
+        .find(|x| x.tipo == "github" && x.ativa(agora) && x.agentes.iter().any(|a| a.eq_ignore_ascii_case(RELIABILITY)) && x.repositorios().contains(&repo))
     else {
         return pulo("sem credencial GitHub liberada para o agente neste repositório");
     };
