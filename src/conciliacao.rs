@@ -371,7 +371,7 @@ const MAX_TARDIAS: i64 = 200;
 
 pub async fn detalhe(cli: &Client, org: Org, id: i64) -> Res<Option<Detalhe>> {
     let Some(r) = cli
-        .query_opt(&format!("SELECT {COLUNAS}, nota, encerrado_em FROM incidentes WHERE org_id = $1 AND id = $2"), &[&org.0, &id])
+        .query_opt(&format!("SELECT {COLUNAS}, nota, encerrado_em, confirmado FROM incidentes WHERE org_id = $1 AND id = $2"), &[&org.0, &id])
         .await
         .map_err(e)?
     else {
@@ -379,6 +379,8 @@ pub async fn detalhe(cli: &Client, org: Org, id: i64) -> Res<Option<Detalhe>> {
     };
     let inc = linha(&r);
     let (nota, encerrado_em): (Option<String>, Option<DateTime<Utc>>) = (r.get(9), r.get(10));
+    // O texto do incidente usa o número gravado na abertura, não a contagem de agora.
+    let conf_gravado: i32 = r.get(11);
     let mut tempo: Vec<(DateTime<Utc>, String)> = Vec::new();
     let (mut faltantes, mut faltam) = (Vec::new(), 0i64);
     if let Some(lote) = &inc.lote {
@@ -430,7 +432,7 @@ pub async fn detalhe(cli: &Client, org: Org, id: i64) -> Res<Option<Detalhe>> {
         faltam = (inc.esperado as i64 - inc.confirmado as i64).max(0);
     }
     let resumo = if inc.lote.is_some() {
-        format!("Incidente aberto: {} de {} sem confirmação", inc.esperado - inc.confirmado.min(inc.esperado), inc.esperado)
+        format!("Incidente aberto: {} de {} sem confirmação", inc.esperado - conf_gravado.min(inc.esperado), inc.esperado)
     } else {
         "Incidente aberto: automação atrasada".to_string()
     };

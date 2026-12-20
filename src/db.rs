@@ -13,6 +13,7 @@ const MIGRACOES: &[(&str, &str)] = &[
     ("0004_conciliacao", include_str!("../migrations/0004_conciliacao.sql")),
     ("0005_cofre", include_str!("../migrations/0005_cofre.sql")),
     ("0006_demo", include_str!("../migrations/0006_demo.sql")),
+    ("0007_agentes", include_str!("../migrations/0007_agentes.sql")),
 ];
 
 /// Mensagem com a cadeia completa de causas (`source()`).

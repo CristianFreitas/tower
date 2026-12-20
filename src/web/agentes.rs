@@ -1,6 +1,7 @@
 //! Telas de oferta: `/agentes`, `/permissoes` e `/conectar`. Nada aqui inventa número: o que ainda não existe aparece como "Planejado".
 
 use super::*;
+use crate::agentes as ag;
 use crate::cofre;
 
 pub(super) struct Agente {
@@ -25,19 +26,38 @@ fn selo_oferta(a: &Agente) -> Markup {
     html! { span class=(format!("selo {}", a.oferta)) { (a.rotulo) } }
 }
 
-pub(super) fn cartao_agente(a: &Agente) -> Markup {
-    let ligado = a.oferta == "piloto";
+/// Estado do agente na oferta: (classe, forma, texto) do selo e a frase do rodapé.
+fn situacao(a: &Agente, r: Option<&ag::ResumoAgente>, agora: DateTime<Utc>) -> (&'static str, &'static str, String, String) {
+    let ligado = a.oferta == "piloto" && r.is_some_and(|r| r.ligado);
+    if !ligado {
+        return if a.oferta == "piloto" { ("vazio", "velho", "Desligado".into(), "Sem execução".into()) } else { ("vazio", "velho", "Não ligado".into(), "Sem execução".into()) };
+    }
+    let r = r.expect("ligado");
+    match r.estado.as_deref() {
+        Some("executando") => ("aguardando", "aguardando", "Executando".into(), format!("Passo {} de {}", r.passo_atual, r.passos_total)),
+        Some("pausada") => ("pausado", "pausado", "Pausada".into(), format!("Passo {} de {}", r.passo_atual, r.passos_total)),
+        Some("falhou") => ("falha", "falha", "Falhou".into(), format!("Parou no passo {} de {}", r.passo_atual, r.passos_total)),
+        Some(_) => ("sucesso", "sucesso", "Ocioso".into(), format!("Última execução {}", r.terminada_em.map(|d| tempo::relativo(d, agora)).unwrap_or_else(|| "-".into()))),
+        None => ("sucesso", "sucesso", "Ocioso".into(), "Nenhuma execução ainda".into()),
+    }
+}
+
+pub(super) fn cartao_agente(a: &Agente, r: Option<&ag::ResumoAgente>, agora: DateTime<Utc>) -> Markup {
+    let (classe, forma, texto, rodape) = situacao(a, r, agora);
     html! {
         article class=(format!("ag-c {}", a.oferta)) {
-            header { h3 { (a.nome) } (selo_oferta(a)) }
-            (if ligado { selo_estado("pausado", "velho", "Sem execução registrada") } else { selo_estado("vazio", "velho", "Não ligado") })
+            header { h3 { a href=(format!("/agentes/{}", a.slug)) { (a.nome) } } (selo_oferta(a)) }
+            (selo_estado(classe, forma, &texto))
             p { (a.resumo) }
-            div class="rodape" { span { "Sem execução" } span { "Custo: sem medição" } }
+            div class="rodape" { span { (rodape) } span { @if a.oferta == "piloto" { "Sem IA: US$ 0,00" } @else { "Custo: sem medição" } } }
         }
     }
 }
 
-pub(super) async fn agentes_pagina(State(_st): S, p: Painel) -> Response {
+pub(super) async fn agentes_pagina(State(st): S, p: Painel) -> Response {
+    let cli = cli!(st);
+    let resumos = tenta!(ag::resumos(&cli, p.org()).await);
+    let agora = st.agora();
     let corpo = html! {
         div class="cab" {
             span class="migalha" { "Oferta de agentes" }
@@ -52,13 +72,15 @@ pub(super) async fn agentes_pagina(State(_st): S, p: Painel) -> Response {
                         p { (a.resumo) }
                         p class="mudo" { (a.faz) }
                     }
+                    @let r = resumos.iter().find(|r| r.slug == a.slug);
+                    @let (_, _, estado, rodape) = situacao(a, r, agora);
                     dl {
                         div { dt { "Preenchimento" }
                             dd { div class="preench" role="img" aria-label=(if a.oferta == "piloto" { "Preenchimento resumido: primeiro corte" } else { "Preenchimento resumido: nada preenchido" }) {
-                                @for i in 0..7 { i class=(if a.oferta == "piloto" && i < 2 { "" } else { "o" }) {} }
-                            } (if a.oferta == "piloto" { "Primeiro corte; painel detalhado a caminho" } else { "Nada preenchido" }) }
+                                @for i in 0..7 { i class=(if a.oferta == "piloto" && i < 7 { "" } else { "o" }) {} }
+                            } (if a.oferta == "piloto" { "Painel ao vivo do piloto" } else { "Nada preenchido" }) }
                         }
-                        div { dt { "Execuções" } dd { "Sem execução registrada" } }
+                        div { dt { "Execuções" } dd { (estado) " · " (rodape) " · " a href=(format!("/agentes/{}", a.slug)) { "Abrir painel" } } }
                         div { dt { "Permissões" } dd { a href="/permissoes" { "Ver o que pode e o que não pode" } } }
                     }
                 }
@@ -173,4 +195,264 @@ pub(super) async fn conectar_pagina(State(st): S, p: Painel, h: HeaderMap) -> Re
         p class="discreto" { span class="selo planejado" { "Planejado" } " Webhook do GitHub Actions, conector de banco e fila: ainda não existem." }
     };
     pagina(Some(&p), "Conectar", "/conectar", corpo).into_response()
+}
+
+// ---------- painel do agente (sempre visível) ----------
+
+const SCRIPT_VIVO: &str = "(function(){var b=document.getElementById('ag-vivo');if(!b||!b.querySelector('[data-vivo]'))return;\
+var u=b.getAttribute('data-url'),t=setInterval(function(){fetch(u,{credentials:'same-origin'}).then(function(r){if(!r.ok)throw 0;return r.text()})\
+.then(function(h){b.innerHTML=h;if(!b.querySelector('[data-vivo]'))clearInterval(t)}).catch(function(){clearInterval(t)})},2000)})();";
+
+pub(super) fn novo_nonce() -> String {
+    use rand_core::{OsRng, RngCore};
+    let mut b = [0u8; 16];
+    OsRng.fill_bytes(&mut b);
+    hex::encode(b)
+}
+
+pub(super) fn com_csp(mut r: Response, nonce: &str) -> Response {
+    let csp = format!("default-src 'self'; style-src 'unsafe-inline'; script-src 'nonce-{nonce}'; font-src 'self'; img-src 'self' data:; form-action 'self'; connect-src 'self'");
+    if let Ok(v) = HeaderValue::from_str(&csp) {
+        r.headers_mut().insert(header::CONTENT_SECURITY_POLICY, v);
+    }
+    r
+}
+
+pub(super) fn script_vivo(nonce: &str) -> Markup {
+    html! { script nonce=(nonce) { (PreEscaped(SCRIPT_VIVO)) } }
+}
+
+fn estado_exec(x: &str) -> (&'static str, &'static str, &'static str) {
+    match x {
+        "executando" => ("aguardando", "aguardando", "Executando"),
+        "concluida" => ("sucesso", "sucesso", "Concluída"),
+        "falhou" => ("falha", "falha", "Falhou"),
+        _ => ("pausado", "pausado", "Pausada"),
+    }
+}
+
+fn dur_s(ms: Option<i32>) -> String {
+    match ms {
+        Some(m) => format!("{:.1} s", m as f64 / 1000.0).replace('.', ","),
+        None => "-".into(),
+    }
+}
+
+/// Conteúdo que se atualiza sozinho: o painel inteiro da execução.
+pub(super) fn painel_exec(x: &ag::Execucao, agora: DateTime<Utc>, pode: bool, dono: bool, slug: &str) -> Markup {
+    let (classe, forma, rotulo) = estado_exec(&x.estado);
+    let fim = x.terminada_em.unwrap_or(agora);
+    let secs = (fim - x.iniciada_em).num_milliseconds().max(0) as f64 / 1000.0;
+    let ver = |p: &ag::Passo| p.estado != "pendente";
+    let analise = x.passos.iter().find(|p| p.ordem == 6 && p.estado == "ok").and_then(|p| p.resultado.clone());
+    let falho = x.passos.iter().find(|p| p.estado == "falhou");
+    let base = format!("/agentes/{slug}/execucoes/{}", x.id);
+    html! {
+        @if x.estado == "executando" { span hidden data-vivo="1" {} }
+        section class=(if x.estado == "falhou" { "ag-pa ruim" } else { "ag-pa" }) aria-label="Painel do agente" {
+            header class="ag-ph" {
+                b { "Agente Reliability" } span class="selo piloto" { "Piloto" } (selo_estado(classe, forma, rotulo))
+                span class="ao-vivo" { @if x.estado == "executando" { "Atualiza a cada 2 s · " } a href=(format!("/agentes/{slug}?execucao={}", x.id)) { "Atualizar" } }
+            }
+            div class="ag-pb" {
+                div class="ag-col" {
+                    span class="rot" { "Objetivo desta execução" }
+                    p class="obj" { (x.objetivo) }
+                    div class="kv4" {
+                        div { b { "Passo " (x.passo_atual) " de " (x.passos_total) } small { "passo atual" } }
+                        div { b { (tempo::duracao_curta(secs)) } small { "tempo de execução" } }
+                        div { b { "US$ " (format!("{:.2}", x.custo_usd).replace('.', ",")) } small { "sem IA nesta execução" } }
+                        div { b { (x.tokens) } small { "tokens: sem IA, nenhum modelo chamado" } }
+                    }
+                    div class="prog" role="img" aria-label=(format!("Passo {} de {}", x.passo_atual, x.passos_total)) {
+                        @for p in &x.passos { i class=(match p.estado.as_str() { "ok" => "d", "executando" => "c", "falhou" => "x", "pulado" => "s", _ => "" }) {} }
+                    }
+                    @if let Some(f) = falho {
+                        div class="razao" { b { "Onde parou. " } "Passo " (f.ordem) " de " (x.passos_total) ": " (f.titulo.to_lowercase()) ". " b { "Por quê. " } (com_ponto(f.resultado.as_deref().unwrap_or_default())) " Nada foi alterado." }
+                    }
+                    @if let Some(n) = &x.proxima_acao { div class="prox" { b { "Próxima ação" } (n) } }
+                    div class="btns" {
+                        @if pode && x.estado == "executando" { form method="post" action=(format!("{base}/pausar")) { button type="submit" { "Pausar agente" } } }
+                        @if pode && x.estado == "pausada" { form method="post" action=(format!("{base}/retomar")) { button type="submit" { "Retomar" } } }
+                        @if pode && x.estado == "falhou" { form method="post" action=(format!("{base}/retomar")) { button type="submit" { "Tentar de novo" } } }
+                        @if let Some(c) = falho.and_then(|f| f.credencial_id) { @if pode { a class="botao pq" href=(format!("/conexoes/{c}")) { "Girar credencial" } } }
+                        @if dono { a href="/auditoria" { "Ver trilha de auditoria" } }
+                        @if x.alvo_tipo == "incidente" { a href=(format!("/incidentes/{}", x.alvo_id)) { "Abrir incidente #" (x.alvo_id) } }
+                    }
+                }
+                div class="ag-col" {
+                    span class="rot" { "Passo a passo" }
+                    ol class="passos-l" {
+                        @for p in &x.passos {
+                            li class=(match p.estado.as_str() { "ok" => "d", "executando" => "c", "falhou" => "x", "pulado" => "s", _ => "f" }) {
+                                span class="n" { (p.ordem) }
+                                div { b { (p.titulo) }
+                                    span class="s" { (p.ferramenta.clone().unwrap_or_default())
+                                        @if let Some(n) = &p.credencial_nome { " · credencial " (n) }
+                                        @match p.estado.as_str() { "executando" => { " · em andamento" } "pendente" => {} _ => { @if let Some(r) = &p.resultado { " · " (r.lines().next().unwrap_or("")) } } } } }
+                            }
+                        }
+                    }
+                }
+            }
+            div class="ag-pb ag-baixo" {
+                div class="ag-col" {
+                    span class="rot" { "Ferramentas chamadas" }
+                    div class="rolagem" tabindex="0" role="group" aria-label="Ferramentas chamadas (role para ver tudo)" {
+                        table class="tabela tc" {
+                            thead { tr { th { "#" } th { "Ferramenta" } th { "Credencial usada" } th { "Escopo" } th { "Resultado" } th class="num" { "Tempo" } } }
+                            tbody {
+                                @for p in x.passos.iter().filter(|p| ver(p) && p.ferramenta.is_some()) {
+                                    tr {
+                                        td data-r="#" { (p.ordem) }
+                                        td data-r="Ferramenta" { code { (p.ferramenta.clone().unwrap_or_default()) } }
+                                        td data-r="Credencial" { @if let Some(n) = &p.credencial_nome { b { (n) } " · ····" (p.credencial_final4.clone().unwrap_or_default()) } @else { "interna, sem credencial externa" } }
+                                        td data-r="Escopo" { (p.escopo.clone().unwrap_or_default()) }
+                                        td data-r="Resultado" { (match p.estado.as_str() { "executando" => "em andamento".to_string(), _ => p.resultado.clone().unwrap_or_default().lines().next().unwrap_or("").to_string() }) }
+                                        td class="num" data-r="Tempo" { (dur_s(p.ms)) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                div class="ag-col" {
+                    span class="rot" { "Evidências coletadas" }
+                    @if x.evidencias.is_empty() { p class="mudo" { "Nenhuma ainda." } }
+                    div class="chips" { @for ev in &x.evidencias { span class="chip-id" { b { (ev.codigo) } span { (ev.descricao) } } } }
+                }
+            }
+            @if let Some(a) = analise {
+                div class="ag-pb" { div class="ag-col analise" { span class="rot" { "Análise (fatos, hipóteses e incertezas)" } @for l in a.lines() { p { (l) } } } }
+            }
+        }
+    }
+}
+
+/// Envolve o painel no bloco que o script troca a cada 2 s.
+pub(super) fn bloco_vivo(x: &ag::Execucao, agora: DateTime<Utc>, pode: bool, dono: bool, slug: &str) -> Markup {
+    html! { div id="ag-vivo" data-url=(format!("/agentes/{slug}/fragmento?execucao={}", x.id)) { (painel_exec(x, agora, pode, dono, slug)) } }
+}
+
+#[derive(Deserialize)]
+pub(super) struct ExecQ {
+    execucao: Option<i64>,
+}
+
+fn nao_ligado(a: &Agente) -> Markup {
+    html! {
+        section class="ag-nl" {
+            h2 { (a.nome) " " (selo_oferta(a)) }
+            (selo_estado("vazio", "velho", "Não ligado"))
+            p { "Ainda não existe. Quando existir, o painel terá estes mesmos campos: objetivo, passo, ferramentas com credencial e escopo, evidências, custo e próxima ação." }
+            p { (a.resumo) }
+            p class="mudo" { "Sem execução. US$ 0,00." }
+        }
+    }
+}
+
+pub(super) async fn agente_pagina(State(st): S, p: Painel, Path(slug): Path<String>, Query(q): Query<ExecQ>) -> Response {
+    let Some(a) = AGENTES.iter().find(|a| a.slug == slug) else { return pagina_erro(StatusCode::NOT_FOUND, "Agente não encontrado.") };
+    let agora = st.agora();
+    let pode = p.info.papel >= Papel::Operador;
+    let dono = p.info.papel == Papel::Dono;
+    let cab = |sub: &str| html! {
+        div class="cab" {
+            span class="migalha" { a href="/agentes" { "Agentes" } " · " (a.nome) @if p.info.demo { " " span class="fic" { "Cenário simulado" } } }
+            h1 { "O que o agente está fazendo agora" }
+            p { (sub) }
+        }
+    };
+    if a.oferta != "piloto" {
+        let corpo = html! { (cab("Objetivo, passo, ferramentas com a credencial usada, evidências, custo e próxima ação. Sempre à vista, nunca uma caixa preta.")) (nao_ligado(a)) };
+        return pagina(Some(&p), a.nome, "/agentes", corpo).into_response();
+    }
+    let cli = cli!(st);
+    let ligado = tenta!(ag::ligado(&cli, p.org(), ag::RELIABILITY).await);
+    let exec = match q.execucao {
+        Some(id) => tenta!(ag::detalhe(&cli, p.org(), id).await),
+        None => tenta!(ag::ultima(&cli, p.org(), ag::RELIABILITY).await),
+    };
+    let sub = "Objetivo, passo, ferramentas com a credencial usada, evidências, custo e próxima ação. Sempre à vista, nunca uma caixa preta.";
+    let controle = html! {
+        @if pode {
+            form class="painel" method="post" action=(format!("/agentes/{slug}/ligar")) {
+                h2 { (if ligado { "Reliability ligado nesta organização" } else { "Reliability desligado nesta organização" }) }
+                p class="mudo" { "Ao abrir um incidente de resultado parcial, o agente confere o lote e escreve a análise. Só lê e sugere; sem IA, custo zero." }
+                input type="hidden" name="ligado" value=(if ligado { "0" } else { "1" });
+                button type="submit" { (if ligado { "Desligar o agente" } else { "Ligar o agente" }) }
+            }
+        }
+    };
+    let escolhida = exec.as_ref().filter(|_| ligado || q.execucao.is_some());
+    let completo = escolhida.filter(|x| q.execucao.is_some() || x.estado != "concluida");
+    let ocioso = ligado && completo.is_none();
+    let vivo = completo.is_some_and(|x| x.estado == "executando");
+    let nonce = novo_nonce();
+    let corpo = html! {
+        (cab(sub))
+        @if !ligado && completo.is_none() {
+            div class="ag-nl" { (selo_estado("vazio", "velho", "Desligado")) p { "O Reliability está desligado nesta organização: nenhuma execução nova é criada." } p class="mudo" { "Sem execução em andamento. Custo: US$ 0,00." } }
+        } @else if ocioso {
+            div class="ag-ocioso" {
+                (selo_estado("sucesso", "sucesso", "Ocioso"))
+                @if let Some(x) = escolhida {
+                    p { b { "Última execução" } br; (quando(x.terminada_em.unwrap_or(x.iniciada_em), agora)) " · " (x.objetivo) " · " (x.evidencias.len()) " evidências · US$ 0,00 (sem IA)" }
+                    p { a href=(format!("/agentes/{slug}?execucao={}", x.id)) { "Ver última execução" } }
+                } @else { p { "Nenhuma execução ainda. O agente roda quando um incidente de resultado parcial abre." } }
+                p { b { "Próxima agendada." } " Não há horário: ele entra quando a janela de um lote vence com itens sem confirmação. " b { "Nada em andamento." } " Nenhuma ferramenta sendo chamada." }
+            }
+        }
+        @if let Some(x) = completo { (bloco_vivo(x, agora, pode, dono, &slug)) }
+        (controle)
+        @if vivo { (script_vivo(&nonce)) }
+    };
+    let r = pagina(Some(&p), a.nome, "/agentes", corpo).into_response();
+    if vivo { com_csp(r, &nonce) } else { r }
+}
+
+pub(super) async fn agente_fragmento(State(st): S, p: Painel, Path(slug): Path<String>, Query(q): Query<ExecQ>) -> Response {
+    let cli = cli!(st);
+    let Some(id) = q.execucao else { return StatusCode::NOT_FOUND.into_response() };
+    let Some(x) = tenta!(ag::detalhe(&cli, p.org(), id).await) else { return StatusCode::NOT_FOUND.into_response() };
+    let m = painel_exec(&x, st.agora(), p.info.papel >= Papel::Operador, p.info.papel == Papel::Dono, &slug);
+    (StatusCode::OK, [(header::CONTENT_TYPE, "text/html; charset=utf-8")], m.into_string()).into_response()
+}
+
+#[derive(Deserialize)]
+pub(super) struct LigarForm {
+    #[serde(default)]
+    ligado: String,
+}
+
+pub(super) async fn agente_ligar(State(st): S, p: Painel, Path(slug): Path<String>, Form(f): Form<LigarForm>) -> Response {
+    exigir!(p, Papel::Operador);
+    let cli = cli!(st);
+    if !tenta!(ag::definir_ligado(&cli, p.org(), &slug, f.ligado == "1", p.usuario()).await) {
+        return pagina_erro(StatusCode::BAD_REQUEST, "Só o Reliability pode ser ligado hoje.");
+    }
+    Redirect::to(&format!("/agentes/{slug}")).into_response()
+}
+
+pub(super) async fn agente_pausar(State(st): S, p: Painel, Path((slug, id)): Path<(String, i64)>) -> Response {
+    exigir!(p, Papel::Operador);
+    let cli = cli!(st);
+    tenta!(ag::pausar(&cli, p.org(), id, p.usuario()).await);
+    Redirect::to(&format!("/agentes/{slug}?execucao={id}")).into_response()
+}
+
+pub(super) async fn agente_retomar(State(st): S, p: Painel, Path((slug, id)): Path<(String, i64)>) -> Response {
+    exigir!(p, Papel::Operador);
+    let cli = cli!(st);
+    if tenta!(ag::retomar(&cli, p.org(), id, p.usuario()).await) {
+        let d = ag::Deps { chave: st.chave_cofre(), github: &st.github };
+        tenta!(ag::processar_org(&cli, p.org(), &d, st.agora()).await);
+    }
+    Redirect::to(&format!("/agentes/{slug}?execucao={id}")).into_response()
+}
+
+/// Termina a frase com ponto quando ela ainda não tem pontuação final.
+fn com_ponto(t: &str) -> String {
+    let t = t.trim_end();
+    if t.is_empty() || t.ends_with(['.', '!', '?']) { t.to_string() } else { format!("{t}.") }
 }

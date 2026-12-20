@@ -52,8 +52,9 @@ INSERT INTO lotes (org_id, fluxo, lote, esperado, aberto_em, janela_ate)
   VALUES ((SELECT org FROM _d), 'sync-orders', 'L100', 120, now() - interval '1 hour', now() - interval '4 minutes');
 INSERT INTO lote_itens (org_id, fluxo, lote, id_hash)
   SELECT (SELECT org FROM _d), 'sync-orders', 'L100', md5('i'||g)||md5('j'||g) FROM generate_series(1,120) g;
-INSERT INTO lote_confirmacoes (org_id, fluxo, lote, id_hash)
-  SELECT (SELECT org FROM _d), 'sync-orders', 'L100', md5('i'||g)||md5('j'||g) FROM generate_series(1,113) g;
+-- as 113 confirmações chegaram dentro da janela (antes de fechar); os 7 faltantes não chegaram
+INSERT INTO lote_confirmacoes (org_id, fluxo, lote, id_hash, em)
+  SELECT (SELECT org FROM _d), 'sync-orders', 'L100', md5('i'||g)||md5('j'||g), now() - interval '35 minutes' + g * interval '10 seconds' FROM generate_series(1,113) g;
 INSERT INTO incidentes (org_id, fluxo, lote, tipo, estado, esperado, confirmado, aberto_em)
   VALUES ((SELECT org FROM _d), 'sync-orders', 'L100', 'resultado_parcial', 'aberto', 120, 113, now() - interval '4 minutes');
 INSERT INTO incidentes (org_id, fluxo, tipo, estado, aberto_em) VALUES ((SELECT org FROM _d), 'backup-noturno', 'falhou', 'aberto', now() - interval '6 hours');
@@ -68,4 +69,61 @@ SELECT (SELECT org FROM _d), v.nome, v.tipo, v.escopos, ARRAY['reliability'], '\
   ('banco-relatorios','postgres',ARRAY['select'],'g7h8', NULL, NULL, NULL, NULL),
   ('api-fiscal','http',ARRAY['get'],'i9j0', now() - interval '12 days', now() + interval '6 days', NULL, NULL)
 ) AS v(nome,tipo,escopos,f4,uso,exp,erro,erro_em);
+
+-- Agentes (0010): Reliability ligado, repositório do fluxo e três execuções para o painel (executando no passo 5, concluída, com falha).
+UPDATE agentes SET ligado = true WHERE org_id = (SELECT org FROM _d) AND slug = 'reliability';
+UPDATE fluxos SET repositorio = 'demo/portal' WHERE org_id = (SELECT org FROM _d) AND slug = 'sync-orders';
+-- incidentes passados (recuperado e encerrado) para as execuções concluída e com falha
+INSERT INTO lotes (org_id, fluxo, lote, esperado, aberto_em, janela_ate, fechado_em) VALUES
+  ((SELECT org FROM _d), 'cobranca-lote', 'L77', 40, now() - interval '3 hours', now() - interval '170 minutes', now() - interval '2 hours'),
+  ((SELECT org FROM _d), 'sync-estoque', 'L55', 60, now() - interval '5 hours', now() - interval '290 minutes', now() - interval '4 hours');
+INSERT INTO incidentes (org_id, fluxo, lote, tipo, estado, esperado, confirmado, aberto_em, recuperado_em, encerrado_em, nota, notificado_em, recuperacao_notificada_em) VALUES
+  ((SELECT org FROM _d), 'cobranca-lote', 'L77', 'resultado_parcial', 'recuperado', 40, 40, now() - interval '170 minutes', now() - interval '2 hours', NULL, NULL, now(), now()),
+  ((SELECT org FROM _d), 'sync-estoque', 'L55', 'resultado_parcial', 'encerrado_manual', 60, 52, now() - interval '290 minutes', NULL, now() - interval '4 hours', 'Conferido à mão', now(), NULL);
+CREATE TEMP TABLE _e (k text, id bigint);
+INSERT INTO agente_execucoes (org_id, agente, objetivo, alvo_tipo, alvo_id, estado, passo_atual, passos_total, iniciada_em, terminada_em, proxima_acao, erro)
+SELECT (SELECT org FROM _d), 'reliability', v.obj, 'incidente', i.id, v.est, v.passo, 7, now() - v.ini, v.fim, v.prox, v.erro
+FROM (VALUES
+  ('exec', 'sync-orders', 'L100', 'Conferir se os 120 itens do lote L100 de sync-orders foram confirmados e reunir evidências do incidente.', 'executando', 5, interval '72 seconds', NULL::timestamptz,
+   'Terminar a leitura dos deploys. Depois, escrever a análise com fatos, hipóteses e incertezas e pedir a sua revisão. Não executa nada fora da leitura.', NULL::text),
+  ('ok', 'cobranca-lote', 'L77', 'Conferir se os 40 itens do lote L77 de cobranca-lote foram confirmados e reunir evidências do incidente.', 'concluida', 7, interval '175 minutes', now() - interval '174 minutes',
+   'Revisar a análise e decidir. Aprovar só registra a decisão; o agente não executa nada.', NULL),
+  ('falha', 'sync-estoque', 'L55', 'Conferir se os 60 itens do lote L55 de sync-estoque foram confirmados e reunir evidências do incidente.', 'falhou', 5, interval '295 minutes', now() - interval '294 minutes',
+   'Girar ou revisar a credencial da conexão e tentar de novo. Nada foi alterado.', 'passo 5 de 7: github respondeu 401')
+) AS v(k, fluxo, lote, obj, est, passo, ini, fim, prox, erro)
+JOIN incidentes i ON i.org_id = (SELECT org FROM _d) AND i.fluxo = v.fluxo AND i.lote = v.lote;
+INSERT INTO agente_passos (execucao_id, ordem, titulo, ferramenta, credencial_id, escopo, estado, resultado, ms, em)
+SELECT x.id, p.ordem, p.titulo, p.ferramenta,
+  CASE WHEN p.ordem = 5 AND x.estado <> 'executando' OR p.ordem = 5 THEN (SELECT id FROM credenciais WHERE org_id = x.org_id AND nome = CASE WHEN x.estado = 'falhou' THEN 'github-deploys' ELSE 'github-leitura' END) END,
+  p.escopo,
+  CASE WHEN x.estado = 'concluida' THEN 'ok'
+       WHEN x.estado = 'executando' THEN CASE WHEN p.ordem < 5 THEN 'ok' WHEN p.ordem = 5 THEN 'executando' ELSE 'pendente' END
+       ELSE CASE WHEN p.ordem < 5 THEN 'ok' WHEN p.ordem = 5 THEN 'falhou' ELSE 'pendente' END END,
+  CASE WHEN x.estado = 'executando' AND p.ordem >= 5 THEN NULL
+       WHEN x.estado = 'falhou' AND p.ordem > 5 THEN NULL
+       WHEN x.estado = 'falhou' AND p.ordem = 5 THEN 'github respondeu 401'
+       ELSE p.res END,
+  CASE WHEN (x.estado = 'executando' AND p.ordem >= 5) OR (x.estado = 'falhou' AND p.ordem > 5) THEN NULL ELSE p.ms END,
+  x.iniciada_em
+FROM agente_execucoes x
+JOIN (VALUES
+  (1,'Ler o contrato do fluxo','tower.ler_contrato','leitura','contrato lido, agenda e repositório conferidos',200),
+  (2,'Ler os eventos do lote','tower.ler_eventos','leitura','itens esperados lidos',400),
+  (3,'Contar confirmações','tower.contar_confirmacoes','leitura','confirmações contadas',300),
+  (4,'Comparar os conjuntos e listar faltantes','calculo.local','leitura, sem IA','ausentes listados',50),
+  (5,'Listar deploys na janela no GitHub','github.listar_deploys','leitura de deployments','1 deploy na janela',600),
+  (6,'Escrever a análise','analise.local','leitura, sem IA','Fatos, hipóteses e incertezas escritos',20),
+  (7,'Pedir revisão humana','tower.pedir_revisao','só registra','revisão humana pedida; nada foi executado',10)
+) AS p(ordem, titulo, ferramenta, escopo, res, ms) ON true
+WHERE x.org_id = (SELECT org FROM _d) AND x.agente = 'reliability';
+UPDATE agente_passos SET resultado = '7 ausentes' , ms = 50 WHERE ordem = 4 AND execucao_id IN (SELECT id FROM agente_execucoes WHERE objetivo LIKE '%L100%');
+UPDATE agente_passos SET resultado = '113 confirmados (113 dentro da janela)' WHERE ordem = 3 AND execucao_id IN (SELECT id FROM agente_execucoes WHERE objetivo LIKE '%L100%');
+UPDATE agente_passos SET resultado = '120 IDs esperados no lote L100' WHERE ordem = 2 AND execucao_id IN (SELECT id FROM agente_execucoes WHERE objetivo LIKE '%L100%');
+UPDATE agente_passos SET resultado = 'Fatos: o lote L77 de cobranca-lote esperava 40 itens e todos foram confirmados.
+Hipóteses (baixa confiança): nenhum deploy na janela.
+Incertezas: a Tower só vê hashes.' WHERE ordem = 6 AND execucao_id IN (SELECT id FROM agente_execucoes WHERE objetivo LIKE '%L77%');
+INSERT INTO agente_evidencias (execucao_id, codigo, descricao, ref)
+SELECT x.id, e.c, e.d, e.r FROM agente_execucoes x JOIN (VALUES
+  ('E1','lote · itens esperados','lote'), ('E2','confirmações contadas','confirmacoes'), ('E3','itens sem confirmação (hashes curtos)','incidente')
+) AS e(c, d, r) ON true WHERE x.org_id = (SELECT org FROM _d) AND (x.estado = 'executando' OR x.estado = 'concluida') AND (e.c <> 'E3' OR x.estado = 'executando');
 COMMIT;

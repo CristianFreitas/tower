@@ -2,7 +2,7 @@
 import { abrir } from "/home/usuario/axapps/site/scripts/_browser.mjs";
 import { mkdirSync } from "node:fs";
 const [base = "http://127.0.0.1:8787", senha = "demo123", filtro = ""] = process.argv.slice(2);
-const saida = new URL("../.logs/0011/shots/", import.meta.url).pathname;
+const saida = process.env.SAIDA ?? new URL("../.logs/0011/shots/", import.meta.url).pathname;
 mkdirSync(saida, { recursive: true });
 const navegador = await abrir();
 const problemas = [];
@@ -31,7 +31,10 @@ for (const esquema of ["light", "dark"]) {
     const inc = await h("td a[href^='/incidentes/']");
     await p.goto(base + "/fluxos/deploy-check");
     const exec = await h("a[href^='/execucoes/']");
-    const paginas = { operacao: "/", incidentes: "/incidentes", incidente: inc, fluxo: "/fluxos/sync-orders", execucao: exec, agentes: "/agentes", conexoes: "/conexoes", permissoes: "/permissoes", conectar: "/conectar", tokens: "/config/tokens", membros: "/config/membros", auditoria: "/auditoria", analises: "/analises", comandos: "/comandos" };
+    const execs = await p.evaluate(async (b) => { const r = {}; for (const id of [1,2,3,4,5,6,7,8]) { const t = await (await fetch(b + "/agentes/reliability?execucao=" + id)).text(); const m = t.match(/Conferir se os (\d+) itens do lote (L\d+)/); if (m) r[m[2]] = id; } return r; }, base);
+    const ocioso = execs.L77 ? "/agentes/reliability?execucao=" + execs.L77 : null;
+    const falha = execs.L55 ? "/agentes/reliability?execucao=" + execs.L55 : null;
+    const paginas = { operacao: "/", incidentes: "/incidentes", incidente: inc, fluxo: "/fluxos/sync-orders", execucao: exec, agentes: "/agentes", agente: "/agentes/reliability", agente_ocioso: ocioso, agente_falha: falha, agente_nao_ligado: "/agentes/devops", conexoes: "/conexoes", permissoes: "/permissoes", conectar: "/conectar", tokens: "/config/tokens", membros: "/config/membros", auditoria: "/auditoria", analises: "/analises", comandos: "/comandos" };
     for (const [pg, caminho] of Object.entries(paginas)) {
       if (!caminho || (filtro && !pg.includes(filtro))) continue;
       const r = await p.goto(base + caminho);

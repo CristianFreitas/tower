@@ -136,6 +136,7 @@ pub(super) async fn inicio(State(st): S, p: Painel) -> Response {
     let resumos = tenta!(dados::resumos(&cli, p.org()).await);
     let incs = tenta!(conciliacao::abertos(&cli, p.org()).await);
     let agora = st.agora();
+    let ag_res = tenta!(crate::agentes::resumos(&cli, p.org()).await);
     let mut linhas: Vec<Linha> = resumos.iter().map(|r| classificar(r, &incs, agora)).collect();
     linhas.sort_by_key(|l| (l.grupo, l.peso, l.desde.unwrap_or(agora)));
     // Incidente aberto cujo fluxo ainda não existe no catálogo (lote enviado antes do fluxo): continua pedindo ação.
@@ -191,7 +192,7 @@ pub(super) async fn inicio(State(st): S, p: Painel) -> Response {
                 p { "1 de 5 oferecido hoje (piloto). Os demais ainda não foram ligados e nenhuma ação real é executada." }
                 a href="/agentes" { "Abrir agentes" }
             }
-            div class="ag-grid" { @for a in AGENTES { (cartao_agente(a)) } }
+            div class="ag-grid" { @for a in AGENTES { (cartao_agente(a, ag_res.iter().find(|r| r.slug == a.slug), agora)) } }
         }
         h2 { "Fila de fluxos" }
         div class="fila" {

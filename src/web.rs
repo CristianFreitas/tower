@@ -79,6 +79,11 @@ pub fn router(estado: Arc<Estado>) -> Router {
     Router::new()
         .route("/", get(operacao::inicio))
         .route("/agentes", get(agentes::agentes_pagina))
+        .route("/agentes/{slug}", get(agentes::agente_pagina))
+        .route("/agentes/{slug}/fragmento", get(agentes::agente_fragmento))
+        .route("/agentes/{slug}/ligar", post(agentes::agente_ligar))
+        .route("/agentes/{slug}/execucoes/{id}/pausar", post(agentes::agente_pausar))
+        .route("/agentes/{slug}/execucoes/{id}/retomar", post(agentes::agente_retomar))
         .route("/permissoes", get(agentes::permissoes_pagina))
         .route("/conectar", get(agentes::conectar_pagina))
         .route("/estatico/{arquivo}", get(estatico))
@@ -198,7 +203,9 @@ async fn guarda(State(st): S, req: Request, next: Next) -> Response {
     let mut r = guarda_interna(st, req, next).await;
     let h = r.headers_mut();
     h.insert("x-frame-options", HeaderValue::from_static("DENY"));
-    h.insert("content-security-policy", HeaderValue::from_static(CSP));
+    if !h.contains_key("content-security-policy") {
+        h.insert("content-security-policy", HeaderValue::from_static(CSP));
+    }
     h.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
     h.insert("x-content-type-options", HeaderValue::from_static("nosniff"));
     // Páginas do painel mostram dado vivo (e às vezes um segredo uma única vez): nunca em cache.
@@ -338,6 +345,9 @@ async fn guarda_interna(st: Arc<Estado>, mut req: Request, next: Next) -> Respon
                 }
             };
             let Some(painel) = info else {
+                if caminho.ends_with("/fragmento") {
+                    return texto(StatusCode::UNAUTHORIZED, "sessão necessária");
+                }
                 return Redirect::to("/login").into_response();
             };
             req.extensions_mut().insert(painel);
@@ -1194,6 +1204,9 @@ async fn incidente_pagina(State(st): S, p: Painel, Path(id): Path<i64>) -> Respo
     let falta_n = d.faltam.max(0) as usize;
     let pontos = (conf_n + falta_n).min(240);
     let falta_pts = falta_n.min(pontos);
+    let exec = tenta!(crate::agentes::do_incidente(&cli, p.org(), id).await);
+    let nonce = agentes::novo_nonce();
+    let vivo = exec.as_ref().is_some_and(|x| x.estado == "executando");
     let corpo = html! {
         a class="voltar" href="/incidentes" { "← Incidentes" }
         div class="cab-op" {
@@ -1238,6 +1251,11 @@ async fn incidente_pagina(State(st): S, p: Painel, Path(id): Path<i64>) -> Respo
                 }
             }
         }
+        @if let Some(x) = &exec {
+            h2 { "O agente trabalhando neste incidente" }
+            (agentes::bloco_vivo(x, agora, p.info.papel >= Papel::Operador, p.info.papel == Papel::Dono, crate::agentes::RELIABILITY))
+            @if vivo { (agentes::script_vivo(&nonce)) }
+        }
         @if let Some(n) = &d.nota { div class="aviso" { b { "Nota do encerramento: " } (n) } }
         @if pode_encerrar {
             form class="painel" method="post" action=(format!("/incidentes/{}/encerrar", i.id)) {
@@ -1248,7 +1266,8 @@ async fn incidente_pagina(State(st): S, p: Painel, Path(id): Path<i64>) -> Respo
             }
         }
     };
-    pagina(Some(&p), &format!("Incidente {id}"), "/incidentes", corpo).into_response()
+    let r = pagina(Some(&p), &format!("Incidente {id}"), "/incidentes", corpo).into_response();
+    if vivo { agentes::com_csp(r, &nonce) } else { r }
 }
 
 #[derive(Deserialize)]
@@ -1741,6 +1760,10 @@ async fn api_confirmacao(State(st): S, org: Org, corpo: Result<Bytes, BytesRejec
     if let Err(m) = conciliacao::notificar_pendentes(&cli, org, st.notificador.as_ref(), agora).await {
         return json_erro_interno(&m);
     }
+    let deps = crate::agentes::Deps { chave: st.chave_cofre(), github: &st.github };
+    if let Err(m) = crate::agentes::processar_org(&cli, org, &deps, agora).await {
+        eprintln!("agente reliability: {m}");
+    }
     axum::Json(r).into_response()
 }
 
@@ -1750,7 +1773,14 @@ async fn api_verificar(State(st): S) -> Response {
         Ok(c) => c,
         Err(m) => return json_erro_interno(&m),
     };
-    match alertas::verificar(&mut cli, st.agora(), st.cfg().retencao_dias, st.notificador.as_ref()).await {
+    let resultado = alertas::verificar(&mut cli, st.agora(), st.cfg().retencao_dias, st.notificador.as_ref()).await;
+    if resultado.is_ok() {
+        let deps = crate::agentes::Deps { chave: st.chave_cofre(), github: &st.github };
+        if let Err(m) = crate::agentes::processar_todas(&cli, &deps, st.agora()).await {
+            eprintln!("agente reliability: {m}");
+        }
+    }
+    match resultado {
         Ok(r) => axum::Json(json!({
             "atrasados": r.atrasados, "abertos": r.abertos, "resolvidos": r.resolvidos,
             "comandos_expirados": r.comandos_expirados, "execucoes_apagadas": r.execucoes_apagadas,
