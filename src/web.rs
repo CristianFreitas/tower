@@ -1204,9 +1204,10 @@ async fn incidente_pagina(State(st): S, p: Painel, Path(id): Path<i64>) -> Respo
     let falta_n = d.faltam.max(0) as usize;
     let pontos = (conf_n + falta_n).min(240);
     let falta_pts = falta_n.min(pontos);
-    let exec = tenta!(crate::agentes::do_incidente(&cli, p.org(), id).await);
+    let execs = tenta!(crate::agentes::do_incidente_todas(&cli, p.org(), id).await);
+    let achados = tenta!(crate::agentes::achados_do_incidente(&cli, p.org(), id).await);
     let nonce = agentes::novo_nonce();
-    let vivo = exec.as_ref().is_some_and(|x| x.estado == "executando");
+    let vivo = execs.iter().any(|x| x.estado == "executando");
     let corpo = html! {
         a class="voltar" href="/incidentes" { "← Incidentes" }
         div class="cab-op" {
@@ -1251,11 +1252,12 @@ async fn incidente_pagina(State(st): S, p: Painel, Path(id): Path<i64>) -> Respo
                 }
             }
         }
-        @if let Some(x) = &exec {
-            h2 { "O agente trabalhando neste incidente" }
-            (agentes::bloco_vivo(x, agora, p.info.papel >= Papel::Operador, p.info.papel == Papel::Dono, crate::agentes::RELIABILITY))
-            @if vivo { (agentes::script_vivo(&nonce)) }
+        @for x in &execs {
+            h2 { "O agente " (agentes::AGENTES.iter().find(|a| a.slug == x.agente).map_or(x.agente.as_str(), |a| a.nome)) " trabalhando neste incidente" }
+            (agentes::bloco_vivo(x, agora, p.info.papel >= Papel::Operador, p.info.papel == Papel::Dono, &x.agente))
         }
+        @if vivo { (agentes::script_vivo(&nonce)) }
+        @if !achados.is_empty() { (agentes::lista_achados(&achados, agora, "Achados dos agentes neste incidente")) }
         @if let Some(n) = &d.nota { div class="aviso" { b { "Nota do encerramento: " } (n) } }
         @if pode_encerrar {
             form class="painel" method="post" action=(format!("/incidentes/{}/encerrar", i.id)) {

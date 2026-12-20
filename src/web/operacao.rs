@@ -190,7 +190,7 @@ pub(super) async fn inicio(State(st): S, p: Painel) -> Response {
         section class="faixa-ag" aria-labelledby="h-ag" {
             header {
                 h2 id="h-ag" { "Agentes agora" }
-                p { "1 de 5 oferecido hoje (piloto). Os demais ainda não foram ligados e nenhuma ação real é executada." }
+                p { (AGENTES.iter().filter(|a| a.oferta == "piloto").count()) " de " (AGENTES.len()) " oferecidos hoje (piloto). Os demais ainda não foram ligados e nenhuma ação real é executada." }
                 a href="/agentes" { "Abrir agentes" }
             }
             div class="ag-grid" { @for a in AGENTES { (cartao_agente(a, ag_res.iter().find(|r| r.slug == a.slug), agora)) } }

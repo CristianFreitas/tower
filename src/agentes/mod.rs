@@ -28,7 +28,6 @@ pub const LIGAVEIS: [&str; 2] = [RELIABILITY, DEVOPS];
 pub const TETO_S: u64 = 20;
 /// Deploys que contam como "na janela": de 1 h antes de o lote abrir até o fim da janela.
 pub const ANTES_DO_LOTE_MIN: i64 = 60;
-const MAX_FALTANTES_ANALISE: i64 = 10;
 
 /// (título, ferramenta, escopo) de um passo.
 pub type PassoDef = (&'static str, &'static str, &'static str);
@@ -417,7 +416,6 @@ pub(crate) struct Contexto {
     pub janela_ate: DateTime<Utc>,
     pub esperado: i32,
     pub incidente: i64,
-    pub incidente_em: DateTime<Utc>,
     /// Falha: início da execução que falhou. Atraso: horário esperado da agenda. Parcial e diário: abertura.
     pub evento_em: DateTime<Utc>,
     pub execucao_falha: Option<i64>,
@@ -489,6 +487,7 @@ fn objetivo(agente: &str, a: &Alvo) -> String {
 }
 
 /// Execução e passos num único comando: outro processo nunca vê a execução sem os passos. `None` se já existia.
+#[allow(clippy::too_many_arguments)]
 async fn criar_execucao(cli: &Client, org: Org, agente: &str, objetivo: &str, alvo_tipo: &str, alvo_id: i64, plano: &[PassoDef], agora: DateTime<Utc>) -> Res<Option<i64>> {
     let titulos: Vec<&str> = plano.iter().map(|p| p.0).collect();
     let ferramentas: Vec<&str> = plano.iter().map(|p| p.1).collect();
@@ -618,7 +617,6 @@ async fn carregar(cli: &Client, org: Org, exec: i64, agora: DateTime<Utc>) -> Re
             janela_ate: iniciada,
             esperado: 0,
             incidente: 0,
-            incidente_em: iniciada,
             evento_em: iniciada,
             execucao_falha: None,
             agora,
@@ -649,7 +647,6 @@ async fn carregar(cli: &Client, org: Org, exec: i64, agora: DateTime<Utc>) -> Re
         janela_ate: r.get::<_, Option<DateTime<Utc>>>(9).unwrap_or(incidente_em),
         esperado: r.get::<_, Option<i32>>(10).unwrap_or(0),
         incidente,
-        incidente_em,
         evento_em,
         execucao_falha,
         agora,

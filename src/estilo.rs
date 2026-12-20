@@ -136,6 +136,13 @@ form p{margin:0 0 12px}
 .ag-c h3{font-size:18px;letter-spacing:-.01em}
 .ag-c p{font-size:14px;color:var(--ink2)}
 .ag-c .rodape{display:flex;justify-content:space-between;gap:8px;font-size:13px;color:var(--ink2);border-top:1.5px dotted var(--hair);padding-top:8px}
+.ag-kv{display:grid;gap:4px;font-size:13px;color:var(--ink2);margin:0}
+.ag-kv div{display:flex;gap:8px;flex-wrap:wrap}.ag-kv dt{font-weight:700;color:var(--ink);min-width:6.5em}.ag-kv dd{margin:0;min-width:0}
+.lista-ach{list-style:none;padding:0;margin:0;display:grid;gap:10px}
+.lista-ach li{display:grid;grid-template-columns:5.5em minmax(0,1fr);gap:12px;border-top:1.5px dotted var(--hair);padding-top:10px}
+.lista-ach .g{font-size:12px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;border:2px solid var(--ink);padding:2px 6px;text-align:center;align-self:start}
+.lista-ach .g-alta .g{background:var(--ink);color:var(--bg)}.lista-ach .g-info .g{border-style:dashed}
+.lista-ach p{font-size:14px;color:var(--ink2);margin:2px 0}.lista-ach small{font-size:12px;color:var(--ink2)}
 .ag-c.planejado h3,.ag-c.proximo h3{color:var(--ink2)}
 @media (max-width:1100px){.ag-grid{grid-template-columns:repeat(auto-fit,minmax(220px,1fr))}}
 .fila{border:2px solid var(--ink);background:var(--bg)}
