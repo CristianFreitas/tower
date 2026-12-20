@@ -433,6 +433,8 @@ pub async fn detalhe(cli: &Client, org: Org, id: i64) -> Res<Option<Detalhe>> {
     }
     let resumo = if inc.lote.is_some() {
         format!("Incidente aberto: {} de {} sem confirmação", inc.esperado - conf_gravado.min(inc.esperado), inc.esperado)
+    } else if inc.tipo == "falhou" {
+        "Incidente aberto: a execução falhou".to_string()
     } else {
         "Incidente aberto: automação atrasada".to_string()
     };

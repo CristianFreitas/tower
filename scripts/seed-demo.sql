@@ -126,4 +126,11 @@ INSERT INTO agente_evidencias (execucao_id, codigo, descricao, ref)
 SELECT x.id, e.c, e.d, e.r FROM agente_execucoes x JOIN (VALUES
   ('E1','lote · itens esperados','lote'), ('E2','confirmações contadas','confirmacoes'), ('E3','itens sem confirmação (hashes curtos)','incidente')
 ) AS e(c, d, r) ON true WHERE x.org_id = (SELECT org FROM _d) AND (x.estado = 'executando' OR x.estado = 'concluida') AND (e.c <> 'E3' OR x.estado = 'executando');
+-- 0012: DevOps ligado e commits recentes (sem autor nem e-mail) dos projetos; os agentes rodam de verdade na rota /api/tarefas/verificar.
+UPDATE agentes SET ligado = true WHERE org_id = (SELECT org FROM _d) AND slug = 'devops';
+INSERT INTO mudancas (org_id, projeto, sha, em, mensagem) VALUES
+  ((SELECT org FROM _d), 'demo-infra', 'a1b2c3d', now() - interval '9 hours', 'troca o destino do backup noturno'),
+  ((SELECT org FROM _d), 'demo-infra', 'b2c3d4e', now() - interval '30 hours', 'ajusta a retencao dos temporarios'),
+  ((SELECT org FROM _d), 'demo-portal', 'c3d4e5f', now() - interval '2 hours', 'atualiza o cliente http do deploy-check'),
+  ((SELECT org FROM _d), 'demo-logistica', 'd4e5f60', now() - interval '5 hours', 'corrige o filtro de pedidos');
 COMMIT;

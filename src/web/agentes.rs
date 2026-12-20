@@ -66,7 +66,7 @@ pub(super) fn cartao_agente(a: &Agente, r: Option<&ag::ResumoAgente>, agora: Dat
             p { (a.resumo) }
             @if a.oferta == "piloto" {
                 dl class="ag-kv" {
-                    div { dt { "Última" } dd { (rodape) } }
+                    div { dt { "Última" } dd { (rodape.trim_start_matches("Última execução ")) } }
                     div { dt { "Próxima" } dd { @if ligado { (proxima(a)) } @else { "desligado" } } }
                     div { dt { "Achados abertos" } dd { (texto_achados(&r.map(|r| r.achados).unwrap_or([0; 4]))) } }
                 }
