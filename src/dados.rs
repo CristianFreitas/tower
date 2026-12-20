@@ -292,7 +292,7 @@ pub async fn ingerir(cli: &mut Client, org: Org, p: &Ingest) -> Result<Resultado
         let projeto: Vec<String> = p.mudancas.iter().map(|m| limpa(&m.projeto)).collect();
         let sha: Vec<String> = p.mudancas.iter().map(|m| m.sha.to_ascii_lowercase().chars().take(7).collect()).collect();
         let em: Vec<DateTime<Utc>> = p.mudancas.iter().map(|m| m.em).collect();
-        let msg: Vec<String> = p.mudancas.iter().map(|m| limpa(&m.mensagem)).collect();
+        let msg: Vec<String> = p.mudancas.iter().map(|m| crate::redigir::redigir(&limpa(&m.mensagem)).chars().take(MAX_MENSAGEM).collect()).collect();
         mud = tx
             .execute(
                 "INSERT INTO mudancas (org_id, projeto, sha, em, mensagem)
