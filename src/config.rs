@@ -33,7 +33,8 @@ impl Config {
             admin_email: std::env::var("TOWER_ADMIN_EMAIL").ok().map(|v| v.trim().to_lowercase()).filter(|v| !v.is_empty()).unwrap_or_else(|| "admin@axapps.local".into()),
             segredo: var("TOWER_SEGREDO")?,
             token: var("TOWER_TOKEN")?,
-            database_url: var("DATABASE_URL")?,
+            // TOWER_DATABASE_URL vence: o DATABASE_URL é da integração Neon antiga (cota estourada em 12/2026).
+            database_url: std::env::var("TOWER_DATABASE_URL").ok().filter(|v| !v.is_empty()).map(Ok).unwrap_or_else(|| var("DATABASE_URL"))?,
             cron_secret: std::env::var("CRON_SECRET").ok().filter(|v| !v.is_empty()),
             retencao_dias: std::env::var("TOWER_RETENCAO_DIAS").ok().and_then(|v| v.trim().parse().ok()).filter(|d| *d > 0).unwrap_or(90),
             chave_cofre: std::env::var("TOWER_CHAVE_COFRE").ok().and_then(|v| crate::cofre::chave_de_base64(&v)),

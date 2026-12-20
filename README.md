@@ -101,3 +101,7 @@ variáveis no projeto do Vercel e rode `vercel deploy --prebuilt` (ou conecte o 
 No plano Hobby a frequência de 5 minutos vem de fora: o crontab da máquina do agente chama
 `curl -fsS -H "Authorization: Bearer $CRON_SECRET" https://torre-fluxos.vercel.app/api/tarefas/verificar` a cada 5 minutos
 (segredo em `~/.config/tower/credenciais`, fora do git).
+
+`TOWER_DATABASE_URL` (opcional) vence o `DATABASE_URL`. Desde 20/12/2026 a produção usa o banco Neon `tower-db-2`
+(variáveis `TOWER2_*` da integração); o `tower-db` antigo estourou a cota de computação do plano gratuito porque o
+agente acordava o banco a cada minuto. Por isso o agente sincroniza a cada 15 minutos e chama a verificação na mesma janela.
