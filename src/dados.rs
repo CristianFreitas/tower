@@ -455,6 +455,9 @@ impl ResumoFluxo {
     }
 }
 
+/// Fluxo que o botão "Enviar evento de teste" do /conectar alimenta: fica fora da Operação, dos agentes e das contagens.
+pub const FLUXO_TESTE: &str = "tower-teste";
+
 pub async fn resumos(cli: &Client, org: Org) -> Res<Vec<ResumoFluxo>> {
     let rs = cli
         .query(
@@ -462,7 +465,7 @@ pub async fn resumos(cli: &Client, org: Org) -> Res<Vec<ResumoFluxo>> {
                     EXTRACT(EPOCH FROM (u.fim - u.inicio))::float8 AS ultima_duracao
              FROM fluxos f
              LEFT JOIN LATERAL (SELECT x.id, x.status, x.inicio, x.fim FROM execucoes x WHERE x.org_id=f.org_id AND x.fluxo=f.slug ORDER BY inicio DESC LIMIT 1) u ON true
-             WHERE f.org_id=$1
+             WHERE f.org_id=$1 AND f.slug <> 'tower-teste'
              ORDER BY f.projeto, f.slug",
             &[&org.0],
         )

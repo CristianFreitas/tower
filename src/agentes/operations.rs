@@ -180,7 +180,7 @@ fn disparos(agenda: &str, agora: DateTime<Utc>) -> Vec<DateTime<Utc>> {
 async fn colisoes(cli: &Client, org: Org, c: &Contexto) -> Result<Saida, Falha> {
     let fluxos = cli
         .query(
-            "SELECT slug, COALESCE(NULLIF(projeto, ''), slug), agenda FROM fluxos WHERE org_id = $1 AND NOT pausado AND agenda <> '' ORDER BY slug",
+            "SELECT slug, COALESCE(NULLIF(projeto, ''), slug), agenda FROM fluxos WHERE org_id = $1 AND slug <> 'tower-teste' AND NOT pausado AND agenda <> '' ORDER BY slug",
             &[&org.0],
         )
         .await

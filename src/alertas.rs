@@ -193,7 +193,7 @@ pub async fn verificar_org(cli: &mut Client, org: Org, agora: DateTime<Utc>, ret
         .query(
             "SELECT f.slug, f.agenda, f.pausado, f.criado_em, f.ultimo_batimento,
                     (SELECT max(x.inicio) FROM execucoes x WHERE x.org_id = f.org_id AND x.fluxo = f.slug)
-             FROM fluxos f WHERE f.org_id = $1",
+             FROM fluxos f WHERE f.org_id = $1 AND f.slug <> 'tower-teste'",
             &[&org.0],
         )
         .await

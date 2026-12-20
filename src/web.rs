@@ -86,7 +86,8 @@ pub fn router(estado: Arc<Estado>) -> Router {
         .route("/agentes/{slug}/execucoes/{id}/pausar", post(agentes::agente_pausar))
         .route("/agentes/{slug}/execucoes/{id}/retomar", post(agentes::agente_retomar))
         .route("/permissoes", get(agentes::permissoes_pagina))
-        .route("/conectar", get(agentes::conectar_pagina))
+        .route("/conectar", get(onboarding::conectar_pagina))
+        .route("/conectar/teste", post(onboarding::evento_teste))
         .route("/estatico/{arquivo}", get(estatico))
         .route("/login", get(login_form).post(login_enviar.layer(DefaultBodyLimit::max(LIMITE_LOGIN))))
         .route("/sair", post(sair))
@@ -578,6 +579,7 @@ macro_rules! tenta {
 
 mod agentes;
 mod conexoes;
+mod onboarding;
 mod operacao;
 
 // ---------- login ----------

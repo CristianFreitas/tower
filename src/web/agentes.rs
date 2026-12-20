@@ -1,4 +1,4 @@
-//! Telas de oferta: `/agentes`, `/permissoes` e `/conectar`. Nada aqui inventa número: o que ainda não existe aparece como "Planejado".
+//! Telas de oferta: `/agentes` e `/permissoes`. Nada aqui inventa número: o que ainda não existe aparece como "Planejado".
 
 use super::*;
 use crate::agentes as ag;
@@ -213,45 +213,6 @@ pub(super) async fn permissoes_pagina(State(st): S, p: Painel) -> Response {
         }
     };
     pagina(Some(&p), "Permissões", "/permissoes", corpo).into_response()
-}
-
-fn host(h: &HeaderMap) -> String {
-    h.get(header::HOST).and_then(|v| v.to_str().ok()).filter(|v| !v.is_empty() && v.len() < 200 && v.bytes().all(|b| b.is_ascii_alphanumeric() || b"-.:".contains(&b))).unwrap_or("<seu-painel>").to_string()
-}
-
-pub(super) async fn conectar_pagina(State(st): S, p: Painel, h: HeaderMap) -> Response {
-    let cli = cli!(st);
-    let fluxos = tenta!(dados::resumos(&cli, p.org()).await).len();
-    let dom = host(&h);
-    let esquema = if dom.starts_with("localhost") || dom.starts_with("127.") { "http" } else { "https" };
-    let base = format!("{esquema}://{dom}");
-    let curl = format!("curl -X POST {base}/api/ingest \\\n  -H 'Authorization: Bearer <SEU_TOKEN_DE_INGESTAO>' \\\n  -H 'Content-Type: application/json' \\\n  -d '{{\"fluxos\":[{{\"slug\":\"meu-fluxo\",\"nome\":\"Meu fluxo\",\"agenda\":\"0 9 * * *\"}}],\"execucoes\":[{{\"chave\":\"2026-01-01T09:00\",\"fluxo\":\"meu-fluxo\",\"inicio\":\"2026-01-01T09:00:00Z\",\"fim\":\"2026-01-01T09:02:10Z\",\"status\":\"sucesso\",\"codigo_saida\":0}}]}}'");
-    let batimento = format!("# no fim do job do cron: avisa que ele ainda está vivo\n0 9 * * * /caminho/do/job.sh && curl -fsS -X POST {base}/api/ingest \\\n  -H 'Authorization: Bearer <SEU_TOKEN_DE_INGESTAO>' \\\n  -H 'Content-Type: application/json' \\\n  -d \"{{\\\"batimentos\\\":[{{\\\"fluxo\\\":\\\"meu-fluxo\\\",\\\"visto_em\\\":\\\"$(date -u +%FT%TZ)\\\"}}]}}\"");
-    let agente = format!("# ~/.config/tower/agent.toml\nurl = \"{base}\"\ntoken = \"<SEU_TOKEN_DE_INGESTAO>\"\n\n# crontab: sincroniza a cada 15 minutos (deixa o banco hibernar entre ciclos)\n*/15 * * * * $HOME/.cargo/bin/tower-agent sincronizar");
-    let dono = p.info.papel == Papel::Dono;
-    let corpo = html! {
-        div class="cab" {
-            span class="migalha" { "Três formas reais de ligar um fluxo" }
-            h1 { "Conectar" }
-            p { "Escolha a forma que combina com o seu job. Todas usam um token de ingestão da sua organização."
-                @if dono { " Crie o token em " a href="/config/tokens" { "Tokens" } "." } @else { " Quem é dono da organização cria o token em Tokens." } }
-        }
-        @if fluxos == 0 {
-            div class="aviso" role="status" { b { "Aguardando o primeiro evento." } " Esta organização ainda não recebeu nenhum fluxo. Assim que o primeiro chegar, ele aparece na " a href="/" { "Operação" } "." }
-        } @else {
-            p class="mudo" style="margin-bottom:16px" { (plural(fluxos, "fluxo recebido", "fluxos recebidos")) ". Você pode ligar outros pelas formas abaixo." }
-        }
-        div class="painel" {
-            div class="passo" { span class="n" { "1" } h3 { "Agente local" } p class="sub" { "Roda no servidor dos jobs, descobre os fluxos e manda execuções e logs sozinho." }
-                div class="copiar" { span class="rotulo" { "Configuração" } pre { (agente) } } }
-            div class="passo" { span class="n" { "2" } h3 { "Chamada direta à API" } p class="sub" { "Qualquer script manda um evento com curl. Um POST por execução." }
-                div class="copiar" { span class="rotulo" { "Terminal" } pre { (curl) } } }
-            div class="passo" { span class="n" { "3" } h3 { "Batimento de cron" } p class="sub" { "Para um job que já existe: no fim dele, um curl diz que rodou. Se o batimento não vier no horário, o fluxo vira Vencido." }
-                div class="copiar" { span class="rotulo" { "Crontab" } pre { (batimento) } } }
-        }
-        p class="discreto" { span class="selo planejado" { "Planejado" } " Webhook do GitHub Actions, conector de banco e fila: ainda não existem." }
-    };
-    pagina(Some(&p), "Conectar", "/conectar", corpo).into_response()
 }
 
 // ---------- painel do agente (sempre visível) ----------

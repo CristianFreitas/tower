@@ -195,7 +195,7 @@ async fn executar(cli: &Client, org: Org, nome: &str, a: &Value) -> Result<Value
                                 count(x.id) FILTER (WHERE x.status = 'sucesso')::int8,
                                 count(x.id) FILTER (WHERE x.status IN ('sucesso','falha'))::int8
                          FROM fluxos f LEFT JOIN execucoes x ON x.org_id = f.org_id AND x.fluxo = f.slug AND x.inicio > now() - make_interval(days => $2)
-                         WHERE f.org_id = $1 AND ($3::text IS NULL OR f.slug = $3) GROUP BY f.slug",
+                         WHERE f.org_id = $1 AND f.slug <> 'tower-teste' AND ($3::text IS NULL OR f.slug = $3) GROUP BY f.slug",
                         &[&org.0, &dias, &fluxo],
                     )
                     .await
