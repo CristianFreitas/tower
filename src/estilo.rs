@@ -44,11 +44,11 @@ h3{font-size:16px;font-weight:700}
 .nav:hover{opacity:1;background:rgba(255,255,255,.14)}
 .nav[aria-current=page]{opacity:1;background:var(--bg);color:var(--ink)}
 .quem{display:flex;align-items:center;gap:12px;font-size:13px}
-.quem form{margin:0;display:flex;gap:6px;align-items:center}
-.quem select{min-height:36px;background:transparent;color:var(--no-bar);border:1.5px solid var(--no-bar);border-radius:2px;font:inherit;font-size:13px;padding:0 6px}
-.quem select option{color:#0d0d0c;background:#fff}
-.quem button{min-height:36px;padding:0 10px;font-size:13px;background:transparent;border:1.5px solid var(--no-bar);color:var(--no-bar)}
-.quem button:hover{background:rgba(255,255,255,.14)}
+.conta .troca{display:grid;gap:6px;padding:10px;border-bottom:1.5px solid var(--hair)}
+.conta .troca select{width:100%}
+.conta .troca button{border:2px solid var(--ink);min-height:40px;justify-content:center;width:100%}
+.conta .gaveta .troca button:hover{background:var(--plano2)}
+.org-nome{font-weight:600}
 .conta{position:relative}
 .conta>summary,.menu-m>summary{list-style:none;cursor:pointer;min-height:44px;display:inline-flex;align-items:center;gap:6px;font-weight:600;font-size:13px;padding:0 4px}
 .conta>summary::-webkit-details-marker,.menu-m>summary::-webkit-details-marker{display:none}
@@ -68,7 +68,8 @@ h3{font-size:16px;font-weight:700}
  .menu-m>summary::after{content:"\25BE"}
  .menu-m nav{display:grid;padding-bottom:8px}
  .menu-m .nav{opacity:1;min-height:48px}
- .quem form{display:none}
+ .org-nome{display:none}
+ .conta>summary{max-width:46vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 }
 
 /* página */
@@ -120,7 +121,7 @@ form p{margin:0 0 12px}
 
 /* Operação */
 .cab-op{display:flex;justify-content:space-between;gap:24px;align-items:flex-end;flex-wrap:wrap;margin-bottom:22px}
-.cab-op h1{max-width:20ch;margin-top:6px}
+.cab-op h1{max-width:30ch;margin-top:6px}
 .cab-op p{color:var(--ink2);margin-top:8px;max-width:64ch}
 .contadores{display:flex;flex-wrap:wrap;gap:12px 26px;margin:0 0 30px;align-items:center}
 .contadores div{display:flex;align-items:center;gap:10px;font-size:15px}
@@ -176,6 +177,8 @@ form p{margin:0 0 12px}
 .kpis,.nums{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr));gap:16px;margin:0 0 24px}
 .kpi{padding:16px;display:grid;gap:4px;align-content:start}
 .kpi b{font-size:40px;line-height:1;font-weight:800;letter-spacing:-.04em}
+@media (max-width:600px){.kpi b{font-size:30px}.kpi{padding:12px}}
+.kpi,.kpi *{overflow-wrap:anywhere}
 .kpi span{color:var(--ink2);font-size:13px;font-weight:600}
 .kpi a{text-decoration:none;display:grid;gap:4px}
 .kpi.sinal{background:var(--sinal);color:var(--no-sinal);border-color:#0d0d0c}.kpi.sinal span{color:#2a2a26}
@@ -252,7 +255,7 @@ form p{margin:0 0 12px}
 .numeros b.ruim{color:var(--bad)}
 .numeros span{font-size:13px;color:var(--ink2);font-weight:700}
 .matriz{display:grid;grid-template-columns:repeat(auto-fill,minmax(14px,1fr));gap:6px;max-width:560px}
-.matriz i{aspect-ratio:1;border-radius:50%;background:var(--ink);display:block}
+.matriz i{aspect-ratio:1;display:block;border-radius:50%;background:var(--ink);display:block}
 .matriz i.v{background:transparent;border:2.5px dashed var(--bad)}
 
 /* log */

@@ -458,21 +458,20 @@ fn pagina(ctx: Option<&Painel>, titulo: &str, ativo: &str, corpo: Markup) -> Mar
                     @if let Some(c) = ctx {
                         div class="quem" {
                             @if c.info.demo { span class="fic" { "Dados fictícios" } }
-                            @if c.info.orgs.len() > 1 {
-                                form method="post" action="/org/trocar" {
-                                    label class="so-leitor" for="org_id" { "Trocar de organização" }
-                                    select id="org_id" name="org_id" {
-                                        @for (id, nome) in &c.info.orgs { option value=(id) selected[*id == c.info.org.0] { (nome) } }
-                                    }
-                                    button type="submit" { "Trocar" }
-                                }
-                            } @else {
-                                span { (c.info.org_nome) }
-                            }
+                            span class="org-nome" { (c.info.org_nome) }
                             details class="conta" {
                                 summary { (c.info.email) }
                                 div class="gaveta" {
                                     p { (c.info.org_nome) " · " (c.info.papel.texto()) }
+                                    @if c.info.orgs.len() > 1 {
+                                        form class="troca" method="post" action="/org/trocar" {
+                                            label for="org_id" { "Trocar de organização" }
+                                            select id="org_id" name="org_id" {
+                                                @for (id, nome) in &c.info.orgs { option value=(id) selected[*id == c.info.org.0] { (nome) } }
+                                            }
+                                            button type="submit" { "Trocar" }
+                                        }
+                                    }
                                     a href="/analises" { "Análises" }
                                     a href="/comandos" { "Comandos" }
                                     @if dono {
@@ -512,7 +511,7 @@ fn legenda(itens: &[(&str, &str)]) -> Markup {
 fn pagina_erro(status: StatusCode, msg: &str) -> Response {
     let corpo = html! {
         div class="cab" { h1 { (status.as_u16()) } p { (msg) } }
-        p { a class="botao" href="/" { "Voltar à visão geral" } }
+        p { a class="botao" href="/" { "Voltar à operação" } }
     };
     (status, pagina(None, "Erro", "", corpo)).into_response()
 }
@@ -718,7 +717,7 @@ async fn fluxo_pagina(State(st): S, p: Painel, Path(slug): Path<String>, Query(q
     let prox = if f.pausado { None } else { agenda::proxima(&f.agenda, agora) };
     let taxa = num.taxa().map(|t| format!("{t:.0}%")).unwrap_or_else(|| "-".into());
     let corpo = html! {
-        a class="voltar" href="/" { "← Visão geral" }
+        a class="voltar" href="/" { "← Operação" }
         @if let Some(a) = q.aviso.as_deref().and_then(texto_aviso) { p class="aviso" role="status" { (a) } }
         div class="painel" {
             div class="cab" style="margin-bottom:0" {
@@ -1063,12 +1062,11 @@ async fn comandos_pagina(State(st): S, p: Painel) -> Response {
 // ---------- incidentes ----------
 
 fn pilula_incidente(estado: &str) -> Markup {
-    let (classe, ic, rotulo) = match estado {
-        "aberto" => ("p-falha", "falha", "Aberto"),
-        "recuperado" => ("p-sucesso", "sucesso", "Recuperado"),
-        _ => ("p-pausado", "pausado", "Encerrado à mão"),
-    };
-    html! { span class=(format!("pilula {classe}")) { (icone(ic)) (rotulo) } }
+    match estado {
+        "aberto" => selo_estado("falha", "falha", "Aberto"),
+        "recuperado" => selo_estado("sucesso", "sucesso", "Recuperado"),
+        _ => selo_estado("pausado", "pausado", "Encerrado à mão"),
+    }
 }
 
 fn rotulo_tipo(t: &str) -> &'static str {
@@ -1113,8 +1111,12 @@ async fn incidentes_pagina(State(st): S, p: Painel) -> Response {
     let (abertos, outros) = tenta!(conciliacao::listar(&cli, p.org()).await);
     let esperando = tenta!(conciliacao::aguardando(&cli, p.org(), agora).await);
     let corpo = html! {
-        div class="cab" { h1 { "Incidentes" } p { "Lotes que não chegaram inteiros dentro da janela e automações atrasadas. Fecham sozinhos quando tudo é confirmado." } }
-        h2 { "Abertos" }
+        div class="cab" {
+            span class="migalha" { (p.info.org_nome) @if p.info.demo { span class="fic" { "Cenário simulado" } } }
+            h1 { @if abertos.is_empty() { "Nenhum incidente aberto" } @else { (plural(abertos.len(), "incidente aberto", "incidentes abertos")) } }
+            p { "Lotes que não chegaram inteiros dentro da janela, execuções que falharam e automações atrasadas. Fecham sozinhos quando tudo é confirmado." }
+        }
+        h2 style="margin-top:0" { "Abertos" }
         (tabela_incidentes(&abertos, agora, "Nenhum incidente aberto."))
         @if !esperando.is_empty() {
             h2 { "Aguardando confirmação" }
@@ -1148,47 +1150,82 @@ async fn incidente_pagina(State(st): S, p: Painel, Path(id): Path<i64>) -> Respo
     };
     let i = &d.inc;
     let pode_encerrar = i.estado == "aberto" && p.info.papel >= Papel::Operador;
+    let titulo = if i.lote.is_some() {
+        format!("{} de {} itens sem confirmação", d.faltam, i.esperado)
+    } else {
+        format!("{} em {}", rotulo_tipo(&i.tipo), i.fluxo)
+    };
+    // Confirmações tardias em sequência viram uma linha só (o lote pode ter centenas).
+    let mut tempo_ev: Vec<(DateTime<Utc>, String)> = Vec::new();
+    let mut corrida: Option<(DateTime<Utc>, DateTime<Utc>, usize)> = None;
+    let fechar = |c: &mut Option<(DateTime<Utc>, DateTime<Utc>, usize)>, v: &mut Vec<(DateTime<Utc>, String)>| {
+        if let Some((a, b, n)) = c.take() {
+            v.push((a, if n == 1 { "Confirmação tardia de 1 item".to_string() } else { format!("{n} confirmações tardias, até {}", tempo::curto(b)) }));
+        }
+    };
+    for (t, txt) in &d.linha_do_tempo {
+        if txt.starts_with("Confirmação tardia") {
+            corrida = Some(match corrida { Some((a, _, n)) => (a, *t, n + 1), None => (*t, *t, 1) });
+        } else {
+            fechar(&mut corrida, &mut tempo_ev);
+            tempo_ev.push((*t, txt.clone()));
+        }
+    }
+    fechar(&mut corrida, &mut tempo_ev);
+    let conf_n = i.confirmado.max(0) as usize;
+    let falta_n = d.faltam.max(0) as usize;
+    let pontos = (conf_n + falta_n).min(240);
+    let falta_pts = falta_n.min(pontos);
     let corpo = html! {
         a class="voltar" href="/incidentes" { "← Incidentes" }
-        div class="cab" {
-            h1 { "Incidente #" (i.id) " " (pilula_incidente(&i.estado)) }
-            p { (rotulo_tipo(&i.tipo)) ": " (i.fluxo) @if let Some(l) = &i.lote { " / lote " (l) } }
-        }
-        @if i.lote.is_some() {
-            div class="kpis" {
-                div class="kpi" { b { (i.esperado) } span { "esperado" } }
-                div class="kpi" { b { (i.confirmado) } span { "confirmado" } }
-                div class="kpi" { b { (d.faltam) } span { "faltando" } }
+        div class="cab-op" {
+            div {
+                p class="migalha" { a href="/incidentes" { "Incidentes" } " · #" (i.id) " · " a href=(format!("/fluxos/{}", url_seg(&i.fluxo))) { (i.fluxo) } @if p.info.demo { span class="fic" { "Cenário simulado" } } }
+                h1 { (titulo) }
+                p { (rotulo_tipo(&i.tipo)) @if let Some(l) = &i.lote { ": lote " (l) } ". Aberto " (quando(i.aberto_em, agora)) "." }
             }
+            (pilula_incidente(&i.estado))
         }
-        @if let Some(n) = &d.nota { p { b { "Nota do encerramento: " } (n) } }
-        @if i.lote.is_some() {
-            h2 { "Itens sem confirmação" }
-            div class="painel" {
-                @if d.faltantes.is_empty() { p class="mudo" { "Nenhum: todos os itens foram confirmados." } }
-                @else {
-                    p class="mudo" { "Só os 8 primeiros caracteres do hash de cada item (a Tower nunca guarda o ID original)." }
-                    p { @for h in &d.faltantes { code { (h) } " " } }
-                    @if d.faltam > d.faltantes.len() as i64 { p class="mudo" { "e mais " (d.faltam - d.faltantes.len() as i64) } }
-                }
-            }
-        }
-        h2 { "Linha do tempo" }
-        div class="painel tab" {
-            table class="tabela" {
-                thead { tr { th { "Quando" } th { "O que aconteceu" } } }
-                tbody {
-                    @for (quando_ev, txt) in &d.linha_do_tempo {
-                        tr { td data-r="Quando" { (quando(*quando_ev, agora)) " " span class="mudo" { "(" (tempo::curto(*quando_ev)) ")" } } td data-r="O que aconteceu" { (txt) } }
+        div class="painel" {
+            h2 { "Linha do tempo" }
+            ol class="tempo" {
+                @for (n, (quando_ev, txt)) in tempo_ev.iter().enumerate() {
+                    li class=(if n + 1 == tempo_ev.len() && i.estado == "aberto" { "espera" } else { "feito" }) {
+                        i {} time datetime=(quando_ev.to_rfc3339()) { (tempo::curto(*quando_ev)) " · " (tempo::relativo(*quando_ev, agora)) }
+                        p { (txt) }
                     }
                 }
             }
         }
+        @if i.lote.is_some() {
+            div class="painel" {
+                h2 { "Só os " (d.faltam) " que faltam" }
+                p class="mudo" { "Os " (i.confirmado) " confirmados estão contados, não listados." }
+                div class="numeros" {
+                    div { b { (i.esperado) } span { "esperados" } }
+                    div { b { (i.confirmado) } span { "confirmados" } }
+                    div { b class="ruim" { (d.faltam) } span { "sem confirmação" } }
+                }
+                @if pontos > 0 {
+                    div class="matriz" role="img" aria-label=(format!("{conf_n} confirmados, {falta_n} sem confirmação")) {
+                        @for n in 0..pontos { i class=(if n >= pontos - falta_pts { "v" } else { "" }) {} }
+                    }
+                    ul class="legenda" { li { i style="background:var(--ink);border-radius:50%" {} "Confirmado (" (i.confirmado) ")" } li { i style="border:2.5px dashed var(--bad);border-radius:50%" {} "Sem confirmação (" (d.faltam) ")" } }
+                }
+                @if d.faltantes.is_empty() { p class="mudo" style="margin-top:14px" { "Nenhum: todos os itens foram confirmados." } }
+                @else {
+                    p class="mudo" style="margin:14px 0 8px" { "Só os 8 primeiros caracteres do hash de cada item (a Tower nunca guarda o ID original)." }
+                    div class="chips" { @for h in &d.faltantes { code class="chip" { (h) } } }
+                    @if d.faltam > d.faltantes.len() as i64 { p class="mudo" style="margin-top:8px" { "e mais " (d.faltam - d.faltantes.len() as i64) } }
+                }
+            }
+        }
+        @if let Some(n) = &d.nota { div class="aviso" { b { "Nota do encerramento: " } (n) } }
         @if pode_encerrar {
-            h2 { "Encerrar à mão" }
             form class="painel" method="post" action=(format!("/incidentes/{}/encerrar", i.id)) {
-                label for="nota" { "Nota (obrigatória): por que está encerrando" }
-                input id="nota" name="nota" type="text" maxlength="500" required;
+                h2 { "Encerrar à mão" }
+                p { label for="nota" { "Nota (obrigatória): por que está encerrando" } }
+                p { input id="nota" name="nota" type="text" maxlength="500" required; }
                 button type="submit" { "Encerrar incidente" }
             }
         }

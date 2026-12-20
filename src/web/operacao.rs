@@ -47,7 +47,13 @@ fn classificar<'a>(r: &'a dados::ResumoFluxo, incs: &'a [conciliacao::IncidenteL
 
 fn esperado_observado(l: &Linha, agora: DateTime<Utc>) -> Markup {
     let r = l.r;
-    let sched = if r.fluxo.agenda.trim().is_empty() { "sem agenda".to_string() } else { agenda::descrever(&r.fluxo.agenda) };
+    let sched = if r.fluxo.agenda.trim().is_empty() {
+        "sem agenda".to_string()
+    } else {
+        let d = agenda::descrever(&r.fluxo.agenda);
+        let mut c = d.chars();
+        c.next().map(|x| x.to_lowercase().collect::<String>() + c.as_str()).unwrap_or(d)
+    };
     let ult = r.ultima_atividade().map(|d| tempo::relativo(d, agora));
     html! {
         div class="eo" {
@@ -98,7 +104,7 @@ fn linha_html(l: &Linha, agora: DateTime<Utc>, alvo: bool) -> Markup {
             (esperado_observado(l, agora))
             div class="pd" {
                 @if let Some(d) = l.desde { b { (tempo::relativo(d, agora)) } small { "desde " (tempo::curto(d)) } }
-                @else { b { "-" } small { "sem pendência" } }
+                @else { b { "-" } small { @if let Some(u) = l.r.ultima_atividade() { "último ciclo " (tempo::curto(u)) } @else { "sem pendência" } } }
             }
             div class="ac" {
                 @if alvo { a class="botao sinal pq" href=(href) { "Revisar" } }
