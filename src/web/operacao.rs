@@ -39,7 +39,8 @@ fn classificar<'a>(r: &'a dados::ResumoFluxo, incs: &'a [conciliacao::IncidenteL
     } else if r.ultimo_status.as_deref() == Some("rodando") {
         (l.grupo, l.peso, l.chave, l.classe, l.forma, l.rotulo) = (1, 1, "aguardando", "aguardando", "aguardando", "Aguardando".into());
         l.desde = r.ultimo_inicio;
-    } else if r.ultimo_status.is_none() {
+    } else if r.ultimo_status.is_none() && r.fluxo.ultimo_batimento.is_none() {
+        // Fluxo de batimento só avisa que rodou: com batimento em dia, está OK.
         (l.grupo, l.peso, l.chave, l.classe, l.forma, l.rotulo) = (1, 2, "aguardando", "aguardando", "aguardando", "Aguardando primeiro evento".into());
     }
     l
@@ -77,7 +78,7 @@ fn esperado_observado(l: &Linha, agora: DateTime<Utc>) -> Markup {
                 ("pausado", _) => { span { "Pausado" } span { "Última atividade " (ult.unwrap_or_else(|| "-".into())) } }
                 _ => {
                     span { "Esperado " b { (sched) } }
-                    span { "Última execução " b { (ult.unwrap_or_else(|| "-".into())) } @if let Some(d) = r.ultima_duracao { ", " (svg::formatar_dur(d)) } }
+                    span { @if r.ultimo_status.is_none() { "Último sinal " } @else { "Última execução " } b { (ult.unwrap_or_else(|| "-".into())) } @if let Some(d) = r.ultima_duracao { ", " (svg::formatar_dur(d)) } }
                 }
             }
         }
@@ -295,5 +296,14 @@ mod testes {
         assert_eq!(c(&r, &[inc(false)]), (2, 0, "ok"));
         // falha vence o parcial: o agente precisa ver o erro primeiro
         assert_eq!(c(&resumo("", Some("falha"), 1, false), &[inc(true)]), (0, 0, "falhou"));
+    }
+
+    #[test]
+    fn batimento_em_dia_e_ok_e_atrasado_vence() {
+        let mut r = resumo("0 6 * * *", None, 0, false);
+        r.fluxo.ultimo_batimento = Some(agora() - Duration::minutes(5));
+        assert_eq!(c(&r, &[]), (2, 0, "ok"));
+        r.fluxo.ultimo_batimento = Some(agora() - Duration::hours(7));
+        assert_eq!(c(&r, &[]), (0, 2, "vencido"));
     }
 }
