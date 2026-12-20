@@ -70,8 +70,13 @@ fn linha_de_erro(t: &str) -> bool {
 
 /// Primeira linha do log que parece erro, já sem segredo (a mesma redação do agente local) e com até 300 caracteres.
 pub fn primeira_linha_de_erro(log: &str) -> Option<String> {
+    posicao_primeiro_erro(log).map(|(_, l)| l)
+}
+
+/// Posição (índice em `redigir(log).lines()`, a partir de 0) e texto da primeira linha de erro, já redigida.
+pub fn posicao_primeiro_erro(log: &str) -> Option<(usize, String)> {
     let limpo = crate::redigir::redigir(log);
-    limpo.lines().map(str::trim).filter(|l| !l.is_empty()).find(|l| linha_de_erro(l)).map(|l| l.chars().take(ERRO_MAX).collect())
+    limpo.lines().enumerate().find(|(_, l)| !l.trim().is_empty() && linha_de_erro(l.trim())).map(|(i, l)| (i, l.trim().chars().take(ERRO_MAX).collect()))
 }
 
 // ---------- leituras ----------

@@ -101,7 +101,8 @@ pub fn router(estado: Arc<Estado>) -> Router {
         .route("/fluxos/{slug}/pausar", post(pausar))
         .route("/fluxos/{slug}/rodar", get(rodar_confirma).post(rodar))
         .route("/fluxos/{slug}/notas", post(notas))
-        .route("/execucoes/{id}", get(execucao_pagina))
+        .route("/execucoes/{id}", get(raiox::execucao_pagina))
+        .route("/mapa", get(mapa::mapa_pagina))
         .route("/analises", get(analises))
         .route("/comandos", get(comandos_pagina))
         .route("/incidentes", get(incidentes_pagina))
@@ -459,7 +460,7 @@ fn cabeca(titulo: &str) -> Markup {
 fn pagina(ctx: Option<&Painel>, titulo: &str, ativo: &str, corpo: Markup) -> Markup {
     let operador = ctx.is_some_and(|c| c.info.papel >= Papel::Operador);
     let dono = ctx.is_some_and(|c| c.info.papel == Papel::Dono);
-    let mut itens: Vec<(&str, &str)> = vec![("/", "Operação"), ("/incidentes", "Incidentes"), ("/agentes", "Agentes")];
+    let mut itens: Vec<(&str, &str)> = vec![("/", "Operação"), ("/incidentes", "Incidentes"), ("/agentes", "Agentes"), ("/mapa", "Mapa")];
     if operador {
         itens.push(("/conexoes", "Conexões"));
     }
@@ -572,7 +573,9 @@ macro_rules! tenta {
 
 mod agentes;
 mod conexoes;
+mod mapa;
 mod operacao;
+mod raiox;
 
 // ---------- login ----------
 
@@ -927,56 +930,6 @@ pub fn linha_com_erro(l: &str) -> bool {
         return true;
     }
     l.match_indices("EXIT=").any(|(i, _)| l[i + 5..].chars().next().is_some_and(|c| ('1'..='9').contains(&c)))
-}
-
-async fn execucao_pagina(State(st): S, p: Painel, Path(id): Path<i64>) -> Response {
-    let cli = cli!(st);
-    let Some(x) = tenta!(dados::execucao(&cli, p.org(), id).await) else {
-        return pagina_erro(StatusCode::NOT_FOUND, "Execução não encontrada.");
-    };
-    let agora = Utc::now();
-    let linhas: Vec<&str> = x.log_final.lines().collect();
-    let primeiro_erro = linhas.iter().position(|l| linha_com_erro(l));
-    let n_erros = linhas.iter().filter(|l| linha_com_erro(l)).count();
-    let corpo = html! {
-        a class="voltar" href=(format!("/fluxos/{}", url_seg(&x.fluxo))) { "← " (x.fluxo_nome) }
-        div class="cab-op" {
-            div {
-                p class="migalha" { a href="/" { "Operação" } " · " a href=(format!("/fluxos/{}", url_seg(&x.fluxo))) { (x.fluxo_nome) } @if p.info.demo { span class="fic" { "Cenário simulado" } } }
-                h1 { "Execução #" (x.id) }
-            }
-            div class="pilulas" { (pilula_status(Some(&x.status))) }
-        }
-        div class="painel" {
-            dl class="ficha" {
-                dt { "Fluxo" } dd { a href=(format!("/fluxos/{}", url_seg(&x.fluxo))) { (x.fluxo_nome) } }
-                dt { "Início" } dd { (quando(x.inicio, agora)) " " span class="mudo" { "(" (tempo::exato(x.inicio)) ")" } }
-                dt { "Fim" } dd { @if let Some(f) = x.fim { (quando(f, agora)) " " span class="mudo" { "(" (tempo::exato(f)) ")" } } @else { "-" } }
-                dt { "Duração" } dd { (fmt_dur(x.duracao)) }
-                dt { "Código de saída" } dd { (x.codigo_saida.map(|c| c.to_string()).unwrap_or_else(|| "-".into())) }
-                @if !x.arquivo.is_empty() { dt { "Arquivo" } dd { code { (x.arquivo) } } }
-                dt { "Chave" } dd { code { (x.chave) } }
-            }
-        }
-        h2 style="margin:22px 0 10px" { "Log final" }
-        @if linhas.is_empty() {
-            div class="painel vazio-estado" { b { "Log vazio" } "O agente não encontrou linhas para esta execução." }
-        } @else {
-            div class="logbar" {
-                span class="mudo" { (plural(linhas.len(), "linha", "linhas")) " (as últimas 200 do arquivo)" @if n_erros > 0 { ", " (plural(n_erros, "destacada", "destacadas")) } }
-                nav aria-label="Atalhos do log" {
-                    @if let Some(i) = primeiro_erro { a href=(format!("#l{}", i + 1)) { "ir ao primeiro erro" } }
-                    a href=(format!("#l{}", linhas.len())) { "ir ao fim" }
-                }
-            }
-            ol class="log" tabindex="0" aria-label="Log da execução" {
-                @for (i, l) in linhas.iter().enumerate() {
-                    li id=(format!("l{}", i + 1)) class=(if linha_com_erro(l) { "erro" } else { "" }) { (l) }
-                }
-            }
-        }
-    };
-    pagina(Some(&p), &format!("Execução {}", x.id), "", corpo).into_response()
 }
 
 // ---------- análises ----------
