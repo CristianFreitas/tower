@@ -51,24 +51,6 @@ async fn cookie_adulterado_redireciona() {
 }
 
 #[tokio::test]
-async fn senha_errada_nao_cria_cookie() {
-    let r = chamar(&app(DB_FALSO), "POST", "/login", None, None, Some(("application/x-www-form-urlencoded", "senha=errada"))).await;
-    assert_eq!(r.status, 401);
-    assert!(r.set_cookie.is_none());
-}
-
-#[tokio::test]
-async fn senha_certa_cria_cookie_seguro() {
-    let r = chamar(&app(DB_FALSO), "POST", "/login", None, None, Some(("application/x-www-form-urlencoded", &format!("senha={SENHA}")))).await;
-    assert_eq!(r.status, 303);
-    let c = r.set_cookie.expect("cookie");
-    assert!(c.starts_with("tower_sessao="));
-    for atributo in ["HttpOnly", "Secure", "SameSite=Lax", "Max-Age=2592000"] {
-        assert!(c.contains(atributo), "falta {atributo}");
-    }
-}
-
-#[tokio::test]
 async fn sem_envs_responde_500_e_nunca_abre() {
     let app = router(Estado::novo(Err("variável de ambiente TOWER_SENHA ausente".into())));
     for uri in ["/", "/login", "/api/agente/estado"] {
@@ -102,13 +84,38 @@ async fn corpo_de_3mb_passa_do_limite() {
 }
 
 #[tokio::test]
-async fn sair_so_aceita_post() {
-    let ck = cookie_valido();
-    let r = chamar(&app(DB_FALSO), "GET", "/sair", None, Some(&ck), None).await;
+async fn sair_so_aceita_post_do_proprio_painel() {
+    let r = chamar(&app(DB_FALSO), "GET", "/sair", None, None, None).await;
     assert_eq!(r.status, 405);
-    let r = chamar(&app(DB_FALSO), "POST", "/sair", None, Some(&ck), None).await;
+    // Sem Origin nem Sec-Fetch-Site: recusado (CSRF).
+    let r = chamar(&app(DB_FALSO), "POST", "/sair", None, None, None).await;
+    assert_eq!(r.status, 403);
+    // Sem cookie não há sessão a revogar: só apaga o cookie (não toca no banco).
+    let r = painel_post(&app(DB_FALSO), "/sair", "", None).await;
     assert_eq!(r.status, 303);
     assert!(r.set_cookie.unwrap().contains("Max-Age=0"));
+}
+
+#[tokio::test]
+async fn login_com_corpo_acima_de_4kb_413() {
+    let grande = format!("senha={}", "x".repeat(5 * 1024));
+    let r = chamar(&app(DB_FALSO), "POST", "/login", None, None, Some(("application/x-www-form-urlencoded", &grande))).await;
+    assert_eq!(r.status, 413);
+}
+
+#[tokio::test]
+async fn rota_do_cron_so_aceita_o_cron_secret() {
+    for (bearer, esperado) in [(None, 401), (Some("errado"), 401), (Some(TOKEN), 401)] {
+        let r = chamar(&app(DB_FALSO), "POST", "/api/tarefas/verificar", bearer, None, None).await;
+        assert_eq!(r.status, esperado, "{bearer:?}");
+    }
+    // O CRON_SECRET não abre as rotas do agente.
+    assert_eq!(chamar(&app(DB_FALSO), "GET", "/api/agente/estado", Some(CRON), None, None).await.status, 401);
+    // Sem CRON_SECRET configurado a rota fica desligada.
+    let mut c = cfg(DB_FALSO);
+    c.cron_secret = None;
+    let r = chamar(&router(Estado::novo(Ok(c))), "POST", "/api/tarefas/verificar", Some(CRON), None, None).await;
+    assert_eq!(r.status, 503);
 }
 
 #[tokio::test]
@@ -120,14 +127,24 @@ async fn cabecalhos_de_seguranca_em_todas_as_respostas() {
         assert_eq!(r.status().as_u16(), esperado, "{uri}");
         let h = r.headers();
         assert_eq!(h["x-frame-options"], "DENY", "{uri}");
-        assert_eq!(h[header::CONTENT_SECURITY_POLICY], "default-src 'self'; style-src 'unsafe-inline'; img-src 'self' data:");
+        assert_eq!(h[header::CONTENT_SECURITY_POLICY], "default-src 'self'; style-src 'unsafe-inline'; img-src 'self' data:; form-action 'self'");
         assert!(h.contains_key("referrer-policy"));
     }
 }
 
 #[tokio::test]
-async fn senha_errada_demora_ao_menos_1s() {
-    let t = std::time::Instant::now();
-    chamar(&app(DB_FALSO), "POST", "/login", None, None, Some(("application/x-www-form-urlencoded", "senha=errada"))).await;
-    assert!(t.elapsed() >= std::time::Duration::from_millis(990));
+async fn erro_de_banco_mostra_so_id_de_correlacao() {
+    // Cookie com assinatura boa obriga a consultar a sessão no banco, que está fora do ar.
+    let r = chamar(&app(DB_FALSO), "GET", "/", None, Some(&cookie_valido()), None).await;
+    assert_eq!(r.status, 500);
+    assert!(r.corpo.contains("código"), "{}", r.corpo);
+    for vazamento in ["127.0.0.1", "postgres", "refused", "conex"] {
+        assert!(!r.corpo.contains(vazamento), "vazou {vazamento}: {}", r.corpo);
+    }
+    let r = chamar(&app(DB_FALSO), "POST", "/api/ingest", Some(TOKEN), None, Some((JSON, "{}"))).await;
+    assert_eq!(r.status, 500);
+    let v: serde_json::Value = serde_json::from_str(&r.corpo).unwrap();
+    assert_eq!(v["erro"], "erro interno");
+    assert!(v["id"].as_str().is_some_and(|i| i.len() == 8));
+    assert!(!r.corpo.contains("127.0.0.1"));
 }

@@ -5,7 +5,11 @@ use std::{sync::Arc, time::Duration};
 use tokio::sync::OnceCell;
 use tokio_postgres::config::{ChannelBinding, SslMode};
 
-const MIGRACAO: &str = include_str!("../migrations/0001.sql");
+/// Migrações em ordem. Nunca edite uma já publicada: mudança nova vira o próximo arquivo.
+const MIGRACOES: &[(&str, &str)] = &[
+    ("0001", include_str!("../migrations/0001.sql")),
+    ("0002_seguro", include_str!("../migrations/0002_seguro.sql")),
+];
 
 /// Mensagem com a cadeia completa de causas (`source()`).
 pub fn cadeia(e: &dyn std::error::Error) -> String {
@@ -20,6 +24,25 @@ pub fn cadeia(e: &dyn std::error::Error) -> String {
         atual = c.source();
     }
     s
+}
+
+/// Aplica só as migrações que faltam, sob trava de transação (evita corrida entre partidas a frio).
+pub async fn migrar(cli: &mut tokio_postgres::Client) -> Result<(), String> {
+    let tx = cli.transaction().await.map_err(|e| cadeia(&e))?;
+    tx.batch_execute("SELECT pg_advisory_xact_lock(7001)").await.map_err(|e| cadeia(&e))?;
+    tx.batch_execute("CREATE TABLE IF NOT EXISTS schema_migrations (versao text PRIMARY KEY, aplicada_em timestamptz NOT NULL DEFAULT now())")
+        .await
+        .map_err(|e| cadeia(&e))?;
+    let feitas: Vec<String> =
+        tx.query("SELECT versao FROM schema_migrations", &[]).await.map_err(|e| cadeia(&e))?.iter().map(|r| r.get(0)).collect();
+    for (versao, sql) in MIGRACOES {
+        if feitas.iter().any(|f| f == versao) {
+            continue;
+        }
+        tx.batch_execute(sql).await.map_err(|e| format!("migração {versao} falhou: {}", cadeia(&e)))?;
+        tx.execute("INSERT INTO schema_migrations (versao) VALUES ($1)", &[versao]).await.map_err(|e| cadeia(&e))?;
+    }
+    tx.commit().await.map_err(|e| cadeia(&e))
 }
 
 pub struct Db {
@@ -50,18 +73,20 @@ impl Db {
             Manager::from_config(cfg, tokio_postgres_rustls::MakeRustlsConnect::new(tls_cfg), mc)
         };
         let t = Some(Duration::from_secs(5));
+        // Conectar pode levar até 15 s (banco serverless acordando).
+        let conectar = Some(Duration::from_secs(15));
         let pool = Pool::builder(mgr)
             .max_size(4)
             .runtime(Runtime::Tokio1)
-            .timeouts(Timeouts { wait: t, create: t, recycle: t })
+            .timeouts(Timeouts { wait: t, create: conectar, recycle: t })
             .build()
             .map_err(|e| cadeia(&e))?;
-        let mut cli = pool.get().await.map_err(|e| format!("banco indisponível: {}", cadeia(&e)))?;
-        // Trava de transação evita corrida entre partidas a frio simultâneas e some no commit.
-        let tx = cli.transaction().await.map_err(|e| cadeia(&e))?;
-        tx.batch_execute("SELECT pg_advisory_xact_lock(7001)").await.map_err(|e| cadeia(&e))?;
-        tx.batch_execute(MIGRACAO).await.map_err(|e| format!("migração falhou: {}", cadeia(&e)))?;
-        tx.commit().await.map_err(|e| cadeia(&e))?;
+        // Uma nova tentativa se a primeira conexão falhar.
+        let mut cli = match pool.get().await {
+            Ok(c) => c,
+            Err(_) => pool.get().await.map_err(|e| format!("banco indisponível: {}", cadeia(&e)))?,
+        };
+        migrar(&mut cli).await?;
         drop(cli);
         Ok(pool)
     }

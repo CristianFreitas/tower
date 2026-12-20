@@ -78,6 +78,70 @@ pub fn limpa(s: &str) -> String {
     s.replace('\0', "")
 }
 
+pub const MAX_ITENS: usize = 500;
+pub const MAX_TEXTO: usize = 128;
+pub const MAX_LOG: usize = 64 * 1024;
+/// Relógio do agente pode adiantar um pouco; mais que isso é dado errado.
+const TOLERANCIA_FUTURO_MIN: i64 = 5;
+
+/// Slug: minúsculas, dígitos e hífen, até 128 caracteres.
+pub fn slug_valido(s: &str) -> bool {
+    !s.is_empty() && s.chars().count() <= MAX_TEXTO && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// Regras do ingest que não dependem do banco. `Err` vira 400 com o motivo.
+pub fn validar(p: &Ingest, agora: DateTime<Utc>) -> Result<(), String> {
+    let total = p.fluxos.len() + p.execucoes.len() + p.batimentos.len();
+    if total > MAX_ITENS {
+        return Err(format!("itens demais: {total} (máximo {MAX_ITENS} por requisição)"));
+    }
+    let limite = agora + Duration::minutes(TOLERANCIA_FUTURO_MIN);
+    for f in &p.fluxos {
+        let slug = limpa(&f.slug);
+        if !slug_valido(&slug) {
+            return Err(format!("slug inválido (use a-z, 0-9 e hífen, até {MAX_TEXTO} caracteres): {}", slug.chars().take(40).collect::<String>()));
+        }
+        if limpa(&f.nome).chars().count() > MAX_TEXTO {
+            return Err(format!("nome do fluxo {slug} passa de {MAX_TEXTO} caracteres"));
+        }
+    }
+    for x in &p.execucoes {
+        if !["sucesso", "falha", "rodando", "pulada"].contains(&x.status.as_str()) {
+            return Err(format!("status inválido: {}", limpa(&x.status).chars().take(40).collect::<String>()));
+        }
+        if limpa(&x.chave).chars().count() > MAX_TEXTO || limpa(&x.fluxo).chars().count() > MAX_TEXTO {
+            return Err(format!("chave ou fluxo da execução passa de {MAX_TEXTO} caracteres"));
+        }
+        if x.inicio > limite {
+            return Err(format!("execução {}: inicio no futuro ({})", limpa(&x.chave), x.inicio.to_rfc3339()));
+        }
+        if x.fim.is_some_and(|fim| fim < x.inicio) {
+            return Err(format!("execução {}: fim anterior ao inicio", limpa(&x.chave)));
+        }
+    }
+    for b in &p.batimentos {
+        if limpa(&b.fluxo).chars().count() > MAX_TEXTO {
+            return Err(format!("batimento: fluxo passa de {MAX_TEXTO} caracteres"));
+        }
+        if b.visto_em > limite {
+            return Err(format!("batimento de {}: visto_em no futuro ({})", limpa(&b.fluxo), b.visto_em.to_rfc3339()));
+        }
+    }
+    Ok(())
+}
+
+/// Fica com o final do log (o que importa) em no máximo `MAX_LOG` bytes, sem cortar caractere.
+pub fn trunca_log(s: &str) -> String {
+    if s.len() <= MAX_LOG {
+        return s.to_string();
+    }
+    let mut ini = s.len() - MAX_LOG;
+    while !s.is_char_boundary(ini) {
+        ini += 1;
+    }
+    s[ini..].to_string()
+}
+
 /// Mantém só a última ocorrência de cada chave, preservando a ordem de chegada.
 fn dedup<T>(v: Vec<T>, chave: impl Fn(&T) -> String) -> Vec<T> {
     let mut vistos = std::collections::HashSet::new();
@@ -87,13 +151,9 @@ fn dedup<T>(v: Vec<T>, chave: impl Fn(&T) -> String) -> Vec<T> {
 }
 
 pub async fn ingerir(cli: &mut Client, p: &Ingest) -> Result<ResultadoIngest, ErroIngest> {
-    for x in &p.execucoes {
-        if !["sucesso", "falha", "rodando", "pulada"].contains(&x.status.as_str()) {
-            return Err(ErroIngest::Invalido(format!("status inválido: {}", limpa(&x.status))));
-        }
-    }
+    validar(p, Utc::now()).map_err(ErroIngest::Invalido)?;
     let fluxos = dedup(p.fluxos.iter().filter(|f| !limpa(&f.slug).is_empty()).collect::<Vec<_>>(), |f| limpa(&f.slug));
-    let execs = dedup(p.execucoes.iter().filter(|x| !limpa(&x.chave).is_empty()).collect::<Vec<_>>(), |x| limpa(&x.chave));
+    let execs = dedup(p.execucoes.iter().filter(|x| !limpa(&x.chave).is_empty()).collect::<Vec<_>>(), |x| format!("{}\u{1}{}", limpa(&x.fluxo), limpa(&x.chave)));
     let b = |err: tokio_postgres::Error| ErroIngest::Banco(crate::db::cadeia(&err));
     let tx = cli.transaction().await.map_err(b)?;
 
@@ -119,6 +179,7 @@ pub async fn ingerir(cli: &mut Client, p: &Ingest) -> Result<ResultadoIngest, Er
     let mut gravadas = 0;
     if !execs.is_empty() {
         let col = |f: fn(&ExecIn) -> &str| execs.iter().map(|x| limpa(f(x))).collect::<Vec<String>>();
+        let logs: Vec<String> = execs.iter().map(|x| trunca_log(&limpa(&x.log_final))).collect();
         let inicio: Vec<DateTime<Utc>> = execs.iter().map(|x| x.inicio).collect();
         let fim: Vec<Option<DateTime<Utc>>> = execs.iter().map(|x| x.fim).collect();
         let codigo: Vec<Option<i32>> =
@@ -131,9 +192,11 @@ pub async fn ingerir(cli: &mut Client, p: &Ingest) -> Result<ResultadoIngest, Er
                  FROM UNNEST($1::text[], $2::text[], $3::timestamptz[], $4::timestamptz[], $5::text[], $6::int4[], $7::text[], $8::text[])
                       AS t(chave, fluxo, inicio, fim, status, codigo, log, arq)
                  JOIN fluxos f ON f.slug = t.fluxo
-                 ON CONFLICT (chave) DO UPDATE SET inicio=EXCLUDED.inicio, fim=EXCLUDED.fim, status=EXCLUDED.status,
-                   codigo_saida=EXCLUDED.codigo_saida, log_final=EXCLUDED.log_final, arquivo=EXCLUDED.arquivo",
-                &[&col(|x| &x.chave), &col(|x| &x.fluxo), &inicio, &fim, &col(|x| &x.status), &codigo, &col(|x| &x.log_final), &col(|x| &x.arquivo)],
+                 ON CONFLICT (fluxo, chave) DO UPDATE SET inicio=EXCLUDED.inicio, fim=EXCLUDED.fim, status=EXCLUDED.status,
+                   codigo_saida=EXCLUDED.codigo_saida, log_final=EXCLUDED.log_final, arquivo=EXCLUDED.arquivo
+                 WHERE execucoes.fluxo = EXCLUDED.fluxo
+                   AND NOT (EXCLUDED.status = 'rodando' AND execucoes.status <> 'rodando')",
+                &[&col(|x| &x.chave), &col(|x| &x.fluxo), &inicio, &fim, &col(|x| &x.status), &codigo, &logs, &col(|x| &x.arquivo)],
             )
             .await
             .map_err(b)? as usize;
@@ -164,6 +227,7 @@ pub struct ComandoAgente {
     pub fluxo: String,
     pub acao: String,
     pub criado_em: DateTime<Utc>,
+    pub expira_em: DateTime<Utc>,
 }
 
 pub async fn estado_agente(cli: &Client) -> Res<(Vec<String>, Vec<ComandoAgente>)> {
@@ -175,11 +239,11 @@ pub async fn estado_agente(cli: &Client) -> Res<(Vec<String>, Vec<ComandoAgente>
         .map(|r| r.get::<_, String>(0))
         .collect();
     let comandos = cli
-        .query("SELECT id, fluxo, acao, criado_em FROM comandos WHERE entregue_em IS NULL ORDER BY id", &[])
+        .query("SELECT id, fluxo, acao, criado_em, expira_em FROM comandos WHERE entregue_em IS NULL AND expira_em > now() ORDER BY id", &[])
         .await
         .map_err(e)?
         .iter()
-        .map(|r| ComandoAgente { id: r.get(0), fluxo: r.get(1), acao: r.get(2), criado_em: r.get(3) })
+        .map(|r| ComandoAgente { id: r.get(0), fluxo: r.get(1), acao: r.get(2), criado_em: r.get(3), expira_em: r.get(4) })
         .collect();
     Ok((pausados, comandos))
 }
@@ -220,12 +284,25 @@ pub async fn rodar_agora(cli: &Client, slug: &str) -> Res<Rodar> {
     if cli.query_opt("SELECT 1 FROM fluxos WHERE slug=$1", &[&slug]).await.map_err(e)?.is_none() {
         return Ok(Rodar::SemFluxo);
     }
+    // Pedido vencido e nunca entregue não pode travar um novo (o índice único cobre só os pendentes).
+    expirar_comandos(cli, Some(slug)).await?;
     // O índice único parcial (um pendente por fluxo e ação) torna a recusa atômica.
     let n = cli
         .execute("INSERT INTO comandos (fluxo, acao) VALUES ($1, 'rodar_agora') ON CONFLICT DO NOTHING", &[&slug])
         .await
         .map_err(e)?;
     Ok(if n > 0 { Rodar::Criado } else { Rodar::JaPendente })
+}
+
+/// Encerra como "expirado" os comandos pendentes vencidos (de um fluxo, ou de todos).
+pub async fn expirar_comandos(cli: &Client, slug: Option<&str>) -> Res<u64> {
+    cli.execute(
+        "UPDATE comandos SET entregue_em=now(), ok=false, detalhe='expirado sem ser entregue'
+         WHERE entregue_em IS NULL AND expira_em <= now() AND ($1::text IS NULL OR fluxo=$1)",
+        &[&slug],
+    )
+    .await
+    .map_err(e)
 }
 
 // ---------- painel: leitura ----------
@@ -307,11 +384,13 @@ pub async fn resumos(cli: &Client) -> Res<Vec<ResumoFluxo>> {
         )
         .await
         .map_err(e)?;
+    // Índice (fluxo, inicio DESC): cada fluxo lê só as suas 14 últimas, sem varrer a tabela inteira.
     let faixas = cli
         .query(
-            "SELECT fluxo, status, id FROM (
-               SELECT fluxo, status, id, inicio, row_number() OVER (PARTITION BY fluxo ORDER BY inicio DESC) AS n FROM execucoes
-             ) t WHERE n <= 14 ORDER BY fluxo, inicio",
+            "SELECT f.slug, u.status, u.id
+             FROM fluxos f
+             CROSS JOIN LATERAL (SELECT x.id, x.status, x.inicio FROM execucoes x WHERE x.fluxo = f.slug ORDER BY x.inicio DESC LIMIT 14) u
+             ORDER BY f.slug, u.inicio",
             &[],
         )
         .await
@@ -433,10 +512,12 @@ fn exec_linha(r: &Row) -> ExecLinha {
 const COLS_LINHA: &str = "id, inicio, fim, status, codigo_saida, EXTRACT(EPOCH FROM (fim - inicio))::float8 AS duracao";
 
 pub const POR_PAGINA: i64 = 50;
+/// Teto do número da página (evita OFFSET absurdo).
+pub const MAX_PAGINA: i64 = 100_000;
 
 /// Execuções do fluxo, mais recentes primeiro; devolve também o total.
 pub async fn execucoes_do_fluxo(cli: &Client, slug: &str, pagina: i64) -> Res<(Vec<ExecLinha>, i64)> {
-    let off = (pagina.max(1) - 1) * POR_PAGINA;
+    let off = (pagina.clamp(1, MAX_PAGINA) - 1).saturating_mul(POR_PAGINA);
     let rs = cli
         .query(
             &format!("SELECT {COLS_LINHA} FROM execucoes WHERE fluxo=$1 ORDER BY inicio DESC LIMIT $2 OFFSET $3"),
@@ -535,7 +616,7 @@ pub async fn comandos(cli: &Client) -> Res<Vec<ComandoLinha>> {
 
 pub async fn comando_pendente(cli: &Client, slug: &str) -> Res<bool> {
     Ok(cli
-        .query_opt("SELECT 1 FROM comandos WHERE fluxo=$1 AND acao='rodar_agora' AND entregue_em IS NULL", &[&slug])
+        .query_opt("SELECT 1 FROM comandos WHERE fluxo=$1 AND acao='rodar_agora' AND entregue_em IS NULL AND expira_em > now()", &[&slug])
         .await
         .map_err(e)?
         .is_some())
@@ -637,4 +718,67 @@ pub async fn calor_falhas(cli: &Client) -> Res<[[i64; 24]; 7]> {
         }
     }
     Ok(m)
+}
+
+// ---------- sessões e tentativas de login ----------
+
+/// Cria a sessão e devolve o id opaco (128 bits de `gen_random_uuid`, duas vezes).
+pub async fn criar_sessao(cli: &Client, validade_s: i64) -> Res<String> {
+    let r = cli
+        .query_one(
+            "INSERT INTO sessoes (id, expira_em)
+             VALUES (replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', ''), now() + make_interval(secs => $1))
+             RETURNING id",
+            &[&(validade_s as f64)],
+        )
+        .await
+        .map_err(e)?;
+    // Sessões vencidas há mais de um dia saem junto (barato, tem índice).
+    cli.execute("DELETE FROM sessoes WHERE expira_em < now() - interval '1 day'", &[]).await.map_err(e)?;
+    Ok(r.get(0))
+}
+
+/// Sessão existente, não revogada e não vencida.
+pub async fn sessao_valida(cli: &Client, id: &str) -> Res<bool> {
+    Ok(cli
+        .query_opt("SELECT 1 FROM sessoes WHERE id=$1 AND revogada_em IS NULL AND expira_em > now()", &[&id])
+        .await
+        .map_err(e)?
+        .is_some())
+}
+
+pub async fn revogar_sessao(cli: &Client, id: &str) -> Res<()> {
+    cli.execute("UPDATE sessoes SET revogada_em=now() WHERE id=$1 AND revogada_em IS NULL", &[&id]).await.map_err(e)?;
+    Ok(())
+}
+
+/// Tentativas de login por IP: 10 falhas em 15 minutos bloqueiam.
+pub const LOGIN_MAX_FALHAS: i64 = 10;
+pub const LOGIN_JANELA_MIN: i64 = 15;
+
+pub async fn login_bloqueado(cli: &Client, ip: &str) -> Res<bool> {
+    let n: i64 = cli
+        .query_one(
+            "SELECT count(*) FROM login_tentativas WHERE ip=$1 AND em > now() - make_interval(mins => $2)",
+            &[&ip, &(LOGIN_JANELA_MIN as i32)],
+        )
+        .await
+        .map_err(e)?
+        .get(0);
+    Ok(n >= LOGIN_MAX_FALHAS)
+}
+
+pub async fn registrar_falha_login(cli: &Client, ip: &str) -> Res<()> {
+    cli.execute("INSERT INTO login_tentativas (ip) VALUES ($1)", &[&ip]).await.map_err(e)?;
+    cli.execute("DELETE FROM login_tentativas WHERE em < now() - interval '1 day'", &[]).await.map_err(e)?;
+    Ok(())
+}
+
+// ---------- retenção ----------
+
+/// Apaga execuções com mais de `dias` dias (por `inicio`). Devolve quantas.
+pub async fn apagar_execucoes_antigas(cli: &Client, dias: i64) -> Res<u64> {
+    cli.execute("DELETE FROM execucoes WHERE inicio < now() - make_interval(days => $1)", &[&(dias.clamp(1, 36_500) as i32)])
+        .await
+        .map_err(e)
 }

@@ -1,6 +1,7 @@
 //! Tower: painel de rotinas (Vercel + Postgres). Lógica reaproveitada pela função e pelo binário dev.
 
 pub mod agenda;
+pub mod alertas;
 pub mod auth;
 pub mod config;
 pub mod dados;

@@ -7,7 +7,8 @@ use subtle::ConstantTimeEq;
 type HmacSha256 = Hmac<Sha256>;
 
 pub const COOKIE: &str = "tower_sessao";
-pub const VALIDADE_S: i64 = 30 * 24 * 3600;
+/// Validade da sessão (7 dias), no cookie e na tabela `sessoes`.
+pub const VALIDADE_S: i64 = 7 * 24 * 3600;
 
 fn mac(segredo: &str, dado: &str) -> HmacSha256 {
     let mut m = HmacSha256::new_from_slice(segredo.as_bytes()).expect("hmac aceita qualquer tamanho");
@@ -15,28 +16,21 @@ fn mac(segredo: &str, dado: &str) -> HmacSha256 {
     m
 }
 
-/// Valor do cookie: `<validade unix>.<hmac hex>`.
-pub fn assinar(segredo: &str, validade: i64) -> String {
-    let v = validade.to_string();
-    let tag = hex::encode(mac(segredo, &v).finalize().into_bytes());
-    format!("{v}.{tag}")
+/// Valor do cookie: `<id da sessão>.<hmac hex do id>`. O id é opaco; a validade fica no banco.
+pub fn assinar(segredo: &str, id: &str) -> String {
+    let tag = hex::encode(mac(segredo, id).finalize().into_bytes());
+    format!("{id}.{tag}")
 }
 
-/// Confere assinatura (tempo constante) e validade.
-pub fn verificar(segredo: &str, valor: &str, agora: i64) -> bool {
-    let Some((v, tag)) = valor.split_once('.') else {
-        return false;
-    };
-    let Ok(validade) = v.parse::<i64>() else {
-        return false;
-    };
-    let Ok(tag) = hex::decode(tag) else {
-        return false;
-    };
-    if mac(segredo, v).verify_slice(&tag).is_err() {
-        return false;
+/// Confere a assinatura (tempo constante) e devolve o id da sessão.
+pub fn verificar<'a>(segredo: &str, valor: &'a str) -> Option<&'a str> {
+    let (id, tag) = valor.split_once('.')?;
+    if id.is_empty() || id.len() > 128 {
+        return None;
     }
-    validade > agora
+    let tag = hex::decode(tag).ok()?;
+    mac(segredo, id).verify_slice(&tag).ok()?;
+    Some(id)
 }
 
 /// Igualdade em tempo constante (compara os SHA-256 para esconder o tamanho).
@@ -60,24 +54,19 @@ mod testes {
 
     #[test]
     fn valido() {
-        let c = assinar("segredo", 2000);
-        assert!(verificar("segredo", &c, 1000));
+        let c = assinar("segredo", "abc123");
+        assert_eq!(verificar("segredo", &c), Some("abc123"));
     }
 
     #[test]
     fn adulterado() {
-        let c = assinar("segredo", 2000);
+        let c = assinar("segredo", "abc123");
         let (_, tag) = c.split_once('.').unwrap();
-        assert!(!verificar("segredo", &format!("9999999999.{tag}"), 1000));
-        assert!(!verificar("outro", &c, 1000));
-        assert!(!verificar("segredo", "lixo", 1000));
-        assert!(!verificar("segredo", "2000.zz", 1000));
-    }
-
-    #[test]
-    fn vencido() {
-        let c = assinar("segredo", 500);
-        assert!(!verificar("segredo", &c, 1000));
+        assert_eq!(verificar("segredo", &format!("outro.{tag}")), None);
+        assert_eq!(verificar("outro", &c), None);
+        assert_eq!(verificar("segredo", "lixo"), None);
+        assert_eq!(verificar("segredo", "abc123.zz"), None);
+        assert_eq!(verificar("segredo", ".00"), None);
     }
 
     #[test]

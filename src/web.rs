@@ -1,12 +1,14 @@
 //! Roteador axum: guarda de autenticação, API do agente e telas HTML (maud).
 
+use crate::alertas::{self, Notificador, NotificadorLog};
 use crate::dados::{self, ErroIngest, Rodar};
 use crate::{agenda, auth, config::Config, db::Db, estilo::CSS, svg, tempo};
 use axum::{
     Form, Router,
+    handler::Handler,
     body::Bytes,
     extract::{DefaultBodyLimit, Path, Query, Request, State, rejection::BytesRejection},
-    http::{HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Redirect, Response},
     routing::{get, post},
@@ -20,16 +22,22 @@ use std::sync::Arc;
 
 /// Teto do corpo aceito (o agente manda lotes de até 3 MB).
 pub const LIMITE_CORPO: usize = 4 * 1024 * 1024;
+/// Corpo do login: só uma senha.
+pub const LIMITE_LOGIN: usize = 4 * 1024;
 
 pub struct Estado {
     pub cfg: Result<Config, String>,
     pub db: Db,
+    pub notificador: Arc<dyn Notificador>,
 }
 
 impl Estado {
     pub fn novo(cfg: Result<Config, String>) -> Arc<Estado> {
+        Self::com_notificador(cfg, Arc::new(NotificadorLog))
+    }
+    pub fn com_notificador(cfg: Result<Config, String>, notificador: Arc<dyn Notificador>) -> Arc<Estado> {
         let url = cfg.as_ref().map(|c| c.database_url.clone()).unwrap_or_default();
-        Arc::new(Estado { cfg, db: Db::new(&url) })
+        Arc::new(Estado { cfg, db: Db::new(&url), notificador })
     }
     fn cfg(&self) -> &Config {
         self.cfg.as_ref().expect("guarda garante config")
@@ -41,7 +49,7 @@ type S = State<Arc<Estado>>;
 pub fn router(estado: Arc<Estado>) -> Router {
     Router::new()
         .route("/", get(inicio))
-        .route("/login", get(login_form).post(login_enviar))
+        .route("/login", get(login_form).post(login_enviar.layer(DefaultBodyLimit::max(LIMITE_LOGIN))))
         .route("/sair", post(sair))
         .route("/fluxos/{slug}", get(fluxo_pagina))
         .route("/fluxos/{slug}/pausar", post(pausar))
@@ -53,6 +61,8 @@ pub fn router(estado: Arc<Estado>) -> Router {
         .route("/api/ingest", post(api_ingest))
         .route("/api/agente/estado", get(api_estado))
         .route("/api/agente/comandos/{id}/confirmar", post(api_confirmar))
+        // O cron do Vercel chama por GET; POST fica para chamada manual. Ambos exigem o CRON_SECRET.
+        .route("/api/tarefas/verificar", get(api_verificar).post(api_verificar))
         .fallback(nao_encontrado)
         .layer(DefaultBodyLimit::max(LIMITE_CORPO))
         .layer(middleware::from_fn_with_state(estado.clone(), guarda))
@@ -69,11 +79,49 @@ fn json_erro(status: StatusCode, msg: &str) -> Response {
     (status, axum::Json(json!({ "erro": msg }))).into_response()
 }
 
-fn agora_unix() -> i64 {
-    Utc::now().timestamp()
+/// Id curto para ligar a mensagem do usuário à linha do log do servidor.
+fn id_correlacao() -> String {
+    use sha2::{Digest, Sha256};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static CONTADOR: AtomicU64 = AtomicU64::new(0);
+    let n = CONTADOR.fetch_add(1, Ordering::Relaxed);
+    let t = Utc::now().timestamp_nanos_opt().unwrap_or_default();
+    hex::encode(&Sha256::digest(format!("{t}|{n}|{}", std::process::id()).as_bytes())[..4])
 }
 
-const CSP: &str = "default-src 'self'; style-src 'unsafe-inline'; img-src 'self' data:";
+/// Registra a causa no log do servidor e devolve o id de correlação.
+fn registrar_erro(detalhe: &str) -> String {
+    let id = id_correlacao();
+    eprintln!("erro interno {id}: {detalhe}");
+    id
+}
+
+/// 500 em JSON, sem expor a causa.
+fn json_erro_interno(detalhe: &str) -> Response {
+    let id = registrar_erro(detalhe);
+    (StatusCode::INTERNAL_SERVER_ERROR, axum::Json(json!({ "erro": "erro interno", "id": id }))).into_response()
+}
+
+/// A requisição veio da própria página do painel? (`Sec-Fetch-Site` ou `Origin` igual ao `Host`.)
+fn mesma_origem(h: &HeaderMap) -> bool {
+    let texto = |n| h.get(n).and_then(|v| v.to_str().ok());
+    if let Some(site) = texto("sec-fetch-site") {
+        return site == "same-origin";
+    }
+    let (Some(origem), Some(host)) = (texto("origin"), texto("host")) else {
+        return false;
+    };
+    origem.split_once("://").is_some_and(|(_, autoridade)| autoridade.eq_ignore_ascii_case(host))
+}
+
+/// IP do cliente para o limite de tentativas (o Vercel sobrescreve `x-forwarded-for`).
+fn ip_cliente(h: &HeaderMap) -> String {
+    let v = |n| h.get(n).and_then(|v| v.to_str().ok());
+    let ip = v("x-real-ip").or_else(|| v("x-forwarded-for").and_then(|x| x.split(',').next())).unwrap_or("desconhecido");
+    ip.trim().chars().take(64).collect()
+}
+
+pub const CSP: &str = "default-src 'self'; style-src 'unsafe-inline'; img-src 'self' data:; form-action 'self'";
 
 async fn guarda(State(st): S, req: Request, next: Next) -> Response {
     let mut r = guarda_interna(st, req, next).await;
@@ -92,23 +140,46 @@ async fn guarda_interna(st: Arc<Estado>, req: Request, next: Next) -> Response {
     };
     let caminho = req.uri().path().to_string();
     let h = req.headers();
-    if caminho.starts_with("/api/") {
-        let ok = h
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix("Bearer "))
-            .is_some_and(|t| auth::iguais(t.trim(), &cfg.token));
-        if !ok {
+    let bearer = h.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).map(str::trim);
+    if caminho.starts_with("/api/tarefas/") {
+        // Rota do cron: só o CRON_SECRET vale (o token do agente não).
+        let Some(segredo) = &cfg.cron_secret else {
+            return json_erro(StatusCode::SERVICE_UNAVAILABLE, "CRON_SECRET não configurado");
+        };
+        if !bearer.is_some_and(|t| auth::iguais(t, segredo)) {
             return json_erro(StatusCode::UNAUTHORIZED, "token inválido");
         }
-    } else if caminho != "/login" && caminho != "/sair" {
-        let ok = h
-            .get(header::COOKIE)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| auth::ler_cookie(v, auth::COOKIE))
-            .is_some_and(|v| auth::verificar(&cfg.segredo, &v, agora_unix()));
-        if !ok {
-            return Redirect::to("/login").into_response();
+    } else if caminho.starts_with("/api/") {
+        if !bearer.is_some_and(|t| auth::iguais(t, &cfg.token)) {
+            return json_erro(StatusCode::UNAUTHORIZED, "token inválido");
+        }
+    } else {
+        if caminho != "/login" && caminho != "/sair" {
+            let id = h
+                .get(header::COOKIE)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| auth::ler_cookie(v, auth::COOKIE))
+                .and_then(|v| auth::verificar(&cfg.segredo, &v).map(str::to_string));
+            let ok = match id {
+                None => false,
+                Some(id) => {
+                    let cli = match st.db.client().await {
+                        Ok(c) => c,
+                        Err(m) => return erro_banco(m),
+                    };
+                    match dados::sessao_valida(&cli, &id).await {
+                        Ok(v) => v,
+                        Err(m) => return erro_banco(m),
+                    }
+                }
+            };
+            if !ok {
+                return Redirect::to("/login").into_response();
+            }
+        }
+        // Ações do painel (POST) só valem quando partem do próprio painel (CSRF).
+        if caminho != "/login" && !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS) && !mesma_origem(h) {
+            return texto(StatusCode::FORBIDDEN, "origem não permitida");
         }
     }
     next.run(req).await
@@ -204,19 +275,18 @@ const LOGO: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
 
 const FAVICON: &str = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%233358d4'/%3E%3Cpath d='M16 6v20M11.5 26h9M11.5 13L16 6l4.5 7M9 21l7-9 7 9' fill='none' stroke='white' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E";
 
-fn cabeca(titulo: &str, refresh: bool) -> Markup {
+fn cabeca(titulo: &str) -> Markup {
     html! {
         meta charset="utf-8";
         meta name="viewport" content="width=device-width, initial-scale=1";
         meta name="color-scheme" content="light dark";
-        @if refresh { meta http-equiv="refresh" content="60"; }
         link rel="icon" href=(FAVICON);
         title { (titulo) " - Tower" }
         style { (PreEscaped(CSS)) }
     }
 }
 
-fn pagina(titulo: &str, ativo: &str, refresh: bool, corpo: Markup) -> Markup {
+fn pagina(titulo: &str, ativo: &str, corpo: Markup) -> Markup {
     let item = |href: &str, icone: &str, nome: &str| {
         html! {
             @if ativo == href {
@@ -229,7 +299,7 @@ fn pagina(titulo: &str, ativo: &str, refresh: bool, corpo: Markup) -> Markup {
     html! {
         (DOCTYPE)
         html lang="pt-BR" {
-            head { (cabeca(titulo, refresh)) }
+            head { (cabeca(titulo)) }
             body {
                 a class="pular" href="#conteudo" { "Ir para o conteúdo" }
                 aside class="lateral" {
@@ -263,11 +333,13 @@ fn pagina_erro(status: StatusCode, msg: &str) -> Response {
         div class="cab" { h1 { (status.as_u16()) } p { (msg) } }
         p { a class="botao" href="/" { "Voltar à visão geral" } }
     };
-    (status, pagina("Erro", "", false, corpo)).into_response()
+    (status, pagina("Erro", "", corpo)).into_response()
 }
 
+/// Falha de banco ou conexão: a causa vai para o log; a tela mostra só o id de correlação.
 fn erro_banco(msg: String) -> Response {
-    pagina_erro(StatusCode::INTERNAL_SERVER_ERROR, &format!("Erro no banco: {msg}"))
+    let id = registrar_erro(&msg);
+    pagina_erro(StatusCode::INTERNAL_SERVER_ERROR, &format!("Algo deu errado do nosso lado. Se persistir, informe o código {id}."))
 }
 
 async fn nao_encontrado() -> Response {
@@ -299,17 +371,17 @@ struct LoginForm {
     senha: String,
 }
 
-fn tela_login(erro: bool) -> Markup {
+fn tela_login(erro: Option<&str>) -> Markup {
     html! {
         (DOCTYPE)
         html lang="pt-BR" {
-            head { (cabeca("Entrar", false)) }
+            head { (cabeca("Entrar")) }
             body {
                 main class="login" {
                     div class="painel" {
                         div class="marca" { span class="logo" { (PreEscaped(LOGO)) } "Tower" }
                         p class="mudo" { "Painel das automações. Entre com a senha." }
-                        @if erro { p class="aviso" role="alert" { "Senha incorreta." } }
+                        @if let Some(m) = erro { p class="aviso" role="alert" { (m) } }
                         form method="post" action="/login" {
                             p { label for="senha" { "Senha" } }
                             p { input type="password" id="senha" name="senha" autocomplete="current-password" autofocus required; }
@@ -323,16 +395,30 @@ fn tela_login(erro: bool) -> Markup {
 }
 
 async fn login_form() -> Markup {
-    tela_login(false)
+    tela_login(None)
 }
 
-async fn login_enviar(State(st): S, Form(f): Form<LoginForm>) -> Response {
+async fn login_enviar(State(st): S, headers: HeaderMap, Form(f): Form<LoginForm>) -> Response {
     let cfg = st.cfg();
-    if !auth::iguais(&f.senha, &cfg.senha) {
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-        return (StatusCode::UNAUTHORIZED, tela_login(true)).into_response();
+    let ip = ip_cliente(&headers);
+    let cli = cli!(st);
+    match dados::login_bloqueado(&cli, &ip).await {
+        Ok(false) => {}
+        Ok(true) => {
+            let msg = format!("Muitas tentativas. Aguarde {} minutos e tente de novo.", dados::LOGIN_JANELA_MIN);
+            return (StatusCode::TOO_MANY_REQUESTS, [(header::RETRY_AFTER, "900")], tela_login(Some(&msg))).into_response();
+        }
+        Err(m) => return erro_banco(m),
     }
-    let valor = auth::assinar(&cfg.segredo, agora_unix() + auth::VALIDADE_S);
+    if !auth::iguais(&f.senha, &cfg.senha) {
+        tenta!(dados::registrar_falha_login(&cli, &ip).await);
+        // Solta a conexão antes de dormir: o atraso não pode esgotar o pool.
+        drop(cli);
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        return (StatusCode::UNAUTHORIZED, tela_login(Some("Senha incorreta."))).into_response();
+    }
+    let id = tenta!(dados::criar_sessao(&cli, auth::VALIDADE_S).await);
+    let valor = auth::assinar(&cfg.segredo, &id);
     let cookie = format!(
         "{}={valor}; Path=/; Max-Age={}; HttpOnly; SameSite=Lax{}",
         auth::COOKIE,
@@ -344,11 +430,22 @@ async fn login_enviar(State(st): S, Form(f): Form<LoginForm>) -> Response {
     r
 }
 
-async fn sair(State(st): S) -> Response {
+/// Revoga a sessão no banco e apaga o cookie.
+async fn sair(State(st): S, headers: HeaderMap) -> Response {
+    let cfg = st.cfg();
+    let id = headers
+        .get(header::COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| auth::ler_cookie(v, auth::COOKIE))
+        .and_then(|v| auth::verificar(&cfg.segredo, &v).map(str::to_string));
+    if let Some(id) = id {
+        let cli = cli!(st);
+        tenta!(dados::revogar_sessao(&cli, &id).await);
+    }
     let cookie = format!(
         "{}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax{}",
         auth::COOKIE,
-        if st.cfg().cookie_secure { "; Secure" } else { "" }
+        if cfg.cookie_secure { "; Secure" } else { "" }
     );
     let mut r = Redirect::to("/login").into_response();
     r.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_str(&cookie).expect("cookie ascii"));
@@ -470,7 +567,7 @@ async fn inicio(State(st): S) -> Response {
             }
             div {
                 h1 { (frase) }
-                p { (plural(resumos.len(), "automação", "automações")) " monitoradas, atualizado às " (hora) }
+                p { (plural(resumos.len(), "automação", "automações")) " monitoradas, atualizado às " (hora) ". " a href="/" { "Atualizar" } }
             }
         }
         @if !atencao.is_empty() {
@@ -507,7 +604,7 @@ async fn inicio(State(st): S) -> Response {
             }
         }
     };
-    pagina("Visão geral", "/", true, corpo).into_response()
+    pagina("Visão geral", "/", corpo).into_response()
 }
 
 // ---------- detalhe do fluxo ----------
@@ -533,7 +630,7 @@ async fn fluxo_pagina(State(st): S, Path(slug): Path<String>, Query(q): Query<Co
     let Some(f) = tenta!(dados::fluxo(&cli, &slug).await) else {
         return pagina_erro(StatusCode::NOT_FOUND, "Fluxo não encontrado.");
     };
-    let pag = q.pagina.unwrap_or(1).max(1);
+    let pag = q.pagina.unwrap_or(1).clamp(1, dados::MAX_PAGINA);
     let (execs, total) = tenta!(dados::execucoes_do_fluxo(&cli, &slug, pag).await);
     let ult = tenta!(dados::ultimas_30(&cli, &slug).await);
     let por_dia = tenta!(dados::por_dia(&cli, Some(&slug)).await);
@@ -656,7 +753,7 @@ async fn fluxo_pagina(State(st): S, Path(slug): Path<String>, Query(q): Query<Co
             p { button type="submit" { "Salvar notas" } }
         }
     };
-    pagina(&f.nome, "", false, corpo).into_response()
+    pagina(&f.nome, "", corpo).into_response()
 }
 
 fn volta(slug: &str, aviso: &str) -> Response {
@@ -698,7 +795,7 @@ async fn rodar_confirma(State(st): S, Path(slug): Path<String>) -> Response {
             }
         }
     };
-    pagina(&format!("Rodar {}", f.nome), "", false, corpo).into_response()
+    pagina(&format!("Rodar {}", f.nome), "", corpo).into_response()
 }
 
 async fn rodar(State(st): S, Path(slug): Path<String>) -> Response {
@@ -776,7 +873,7 @@ async fn execucao_pagina(State(st): S, Path(id): Path<i64>) -> Response {
             }
         }
     };
-    pagina(&format!("Execução {}", x.id), "", false, corpo).into_response()
+    pagina(&format!("Execução {}", x.id), "", corpo).into_response()
 }
 
 // ---------- análises ----------
@@ -850,7 +947,7 @@ async fn analises(State(st): S) -> Response {
             (grafico(svg::mapa_calor(&calor)))
         }
     };
-    pagina("Análises", "/analises", false, corpo).into_response()
+    pagina("Análises", "/analises", corpo).into_response()
 }
 
 // ---------- comandos ----------
@@ -885,7 +982,7 @@ async fn comandos_pagina(State(st): S) -> Response {
             }
         }
     };
-    pagina("Comandos", "/comandos", false, corpo).into_response()
+    pagina("Comandos", "/comandos", corpo).into_response()
 }
 
 // ---------- API do agente ----------
@@ -912,30 +1009,30 @@ async fn api_ingest(State(st): S, corpo: Result<Bytes, BytesRejection>) -> Respo
     };
     let mut cli = match st.db.client().await {
         Ok(c) => c,
-        Err(m) => return json_erro(StatusCode::INTERNAL_SERVER_ERROR, &m),
+        Err(m) => return json_erro_interno(&m),
     };
     match dados::ingerir(&mut cli, &p).await {
         Ok(r) => axum::Json(json!({ "fluxos": r.fluxos, "execucoes": r.execucoes, "batimentos": r.batimentos, "ignoradas": r.ignoradas }))
             .into_response(),
         Err(ErroIngest::Invalido(m)) => json_erro(StatusCode::BAD_REQUEST, &m),
-        Err(ErroIngest::Banco(m)) => json_erro(StatusCode::INTERNAL_SERVER_ERROR, &m),
+        Err(ErroIngest::Banco(m)) => json_erro_interno(&m),
     }
 }
 
 async fn api_estado(State(st): S) -> Response {
     let cli = match st.db.client().await {
         Ok(c) => c,
-        Err(m) => return json_erro(StatusCode::INTERNAL_SERVER_ERROR, &m),
+        Err(m) => return json_erro_interno(&m),
     };
     match dados::estado_agente(&cli).await {
         Ok((pausados, comandos)) => {
             let cs: Vec<_> = comandos
                 .iter()
-                .map(|c| json!({ "id": c.id, "fluxo": c.fluxo, "acao": c.acao, "criado_em": c.criado_em.with_timezone(&Sao_Paulo).to_rfc3339() }))
+                .map(|c| json!({ "id": c.id, "fluxo": c.fluxo, "acao": c.acao, "criado_em": c.criado_em.with_timezone(&Sao_Paulo).to_rfc3339(), "expira_em": c.expira_em.with_timezone(&Sao_Paulo).to_rfc3339() }))
                 .collect();
             axum::Json(json!({ "pausados": pausados, "comandos": cs })).into_response()
         }
-        Err(m) => json_erro(StatusCode::INTERNAL_SERVER_ERROR, &m),
+        Err(m) => json_erro_interno(&m),
     }
 }
 
@@ -957,12 +1054,28 @@ async fn api_confirmar(State(st): S, Path(id): Path<i64>, corpo: Result<Bytes, B
     };
     let cli = match st.db.client().await {
         Ok(c) => c,
-        Err(m) => return json_erro(StatusCode::INTERNAL_SERVER_ERROR, &m),
+        Err(m) => return json_erro_interno(&m),
     };
     match dados::confirmar(&cli, id, c.ok, &c.detalhe).await {
         Ok(true) => axum::Json(json!({ "id": id })).into_response(),
         Ok(false) => json_erro(StatusCode::NOT_FOUND, "comando inexistente"),
-        Err(m) => json_erro(StatusCode::INTERNAL_SERVER_ERROR, &m),
+        Err(m) => json_erro_interno(&m),
+    }
+}
+
+/// Verificação agendada (cron): abre/resolve alertas de atraso, expira comandos e aplica a retenção.
+async fn api_verificar(State(st): S) -> Response {
+    let mut cli = match st.db.client().await {
+        Ok(c) => c,
+        Err(m) => return json_erro_interno(&m),
+    };
+    match alertas::verificar(&mut cli, Utc::now(), st.cfg().retencao_dias, st.notificador.as_ref()).await {
+        Ok(r) => axum::Json(json!({
+            "atrasados": r.atrasados, "abertos": r.abertos, "resolvidos": r.resolvidos,
+            "comandos_expirados": r.comandos_expirados, "execucoes_apagadas": r.execucoes_apagadas,
+        }))
+        .into_response(),
+        Err(m) => json_erro_interno(&m),
     }
 }
 

@@ -6,14 +6,6 @@ use serde_json::{Value, json};
 type DateTimeAny = chrono::DateTime<chrono::Utc>;
 const JSON: &str = "application/json";
 
-fn url() -> Option<String> {
-    let u = std::env::var("DATABASE_URL_TEST").ok();
-    if u.is_none() {
-        eprintln!("DATABASE_URL_TEST ausente: teste pulado");
-    }
-    u
-}
-
 async fn direto(url: &str) -> tokio_postgres::Client {
     let (c, con) = tokio_postgres::connect(url, tokio_postgres::NoTls).await.expect("conexão de teste");
     tokio::spawn(con);
@@ -111,10 +103,10 @@ async fn upsert_de_fluxo_preserva_pausado_e_notas() {
     let (app, db, s) = (app(&u), direto(&u).await, sufixo());
     let slug = format!("pres-{s}");
     assert_eq!(ingest(&app, json!({ "fluxos": [fluxo_json(&slug)] })).await.status, 200);
-    let ck = cookie_valido();
+    let ck = cookie_sessao(&u).await;
     let f = |p: &str| format!("/fluxos/{slug}/{p}");
-    assert_eq!(chamar(&app, "POST", &f("pausar"), None, Some(&ck), Some(("application/x-www-form-urlencoded", "pausado=true"))).await.status, 303);
-    let r = chamar(&app, "POST", &f("notas"), None, Some(&ck), Some(("application/x-www-form-urlencoded", "notas=minha+nota"))).await;
+    assert_eq!(painel_post(&app, &f("pausar"), &ck, Some(("application/x-www-form-urlencoded", "pausado=true"))).await.status, 303);
+    let r = painel_post(&app, &f("notas"), &ck, Some(("application/x-www-form-urlencoded", "notas=minha+nota"))).await;
     assert_eq!(r.status, 303);
     let mut novo = fluxo_json(&slug);
     novo["nome"] = json!("Nome novo");
@@ -131,14 +123,14 @@ async fn estado_comandos_e_confirmacao() {
     let (app, db, s) = (app(&u), direto(&u).await, sufixo());
     let slug = format!("cmd-{s}");
     ingest(&app, json!({ "fluxos": [fluxo_json(&slug)], "batimentos": [{ "fluxo": slug, "visto_em": "2026-11-30T10:05:00-03:00" }] })).await;
-    let ck = cookie_valido();
+    let ck = cookie_sessao(&u).await;
     let pz = |v: &str| format!("pausado={v}");
-    chamar(&app, "POST", &format!("/fluxos/{slug}/pausar"), None, Some(&ck), Some(("application/x-www-form-urlencoded", &pz("true")))).await;
+    painel_post(&app, &format!("/fluxos/{slug}/pausar"), &ck, Some(("application/x-www-form-urlencoded", &pz("true")))).await;
     // Enviar o mesmo alvo duas vezes não desfaz a pausa (não alterna).
-    chamar(&app, "POST", &format!("/fluxos/{slug}/pausar"), None, Some(&ck), Some(("application/x-www-form-urlencoded", &pz("true")))).await;
-    let r1 = chamar(&app, "POST", &format!("/fluxos/{slug}/rodar"), None, Some(&ck), None).await;
+    painel_post(&app, &format!("/fluxos/{slug}/pausar"), &ck, Some(("application/x-www-form-urlencoded", &pz("true")))).await;
+    let r1 = painel_post(&app, &format!("/fluxos/{slug}/rodar"), &ck, None).await;
     assert!(r1.location.unwrap().contains("rodar_ok"));
-    let r2 = chamar(&app, "POST", &format!("/fluxos/{slug}/rodar"), None, Some(&ck), None).await;
+    let r2 = painel_post(&app, &format!("/fluxos/{slug}/rodar"), &ck, None).await;
     assert!(r2.location.unwrap().contains("rodar_ja"), "segundo comando deve ser recusado");
     let n: i64 = db.query_one("SELECT count(*) FROM comandos WHERE fluxo=$1", &[&slug]).await.unwrap().get(0);
     assert_eq!(n, 1);
@@ -172,7 +164,7 @@ async fn estado_comandos_e_confirmacao() {
     assert_eq!(r.get::<_, Option<bool>>(1), Some(true));
     assert_eq!(r.get::<_, Option<String>>(2).as_deref(), Some("pid 1234"));
     // Depois de entregue, um novo "rodar agora" é aceito de novo.
-    let r3 = chamar(&app, "POST", &format!("/fluxos/{slug}/rodar"), None, Some(&ck), None).await;
+    let r3 = painel_post(&app, &format!("/fluxos/{slug}/rodar"), &ck, None).await;
     assert!(r3.location.unwrap().contains("rodar_ok"));
 }
 
@@ -190,7 +182,7 @@ async fn paginas_autenticadas_respondem_200_e_escapam_log() {
     let slug = format!("tela-{s}");
     ingest(&app, json!({ "fluxos": [fluxo_json(&slug)], "execucoes": [exec_json(&format!("k{s}"), &slug, "falha", json!("2026-11-30T09:01:00-03:00"))] })).await;
     let id: i64 = db.query_one("SELECT id FROM execucoes WHERE chave=$1", &[&format!("k{s}")]).await.unwrap().get(0);
-    let ck = cookie_valido();
+    let ck = cookie_sessao(&u).await;
     for uri in ["/".to_string(), format!("/fluxos/{slug}"), format!("/execucoes/{id}"), "/analises".into(), "/comandos".into()] {
         let r = chamar(&app, "GET", &uri, None, Some(&ck), None).await;
         assert_eq!(r.status, 200, "{uri}");
@@ -204,13 +196,15 @@ async fn paginas_autenticadas_respondem_200_e_escapam_log() {
 #[tokio::test]
 async fn slug_com_espaco_e_acento_e_codificado_no_redirect() {
     let Some(u) = url() else { return };
-    let (app, s) = (app(&u), sufixo());
+    let (app, db, s) = (app(&u), direto(&u).await, sufixo());
     let slug = format!("a b é {s}");
-    ingest(&app, json!({ "fluxos": [fluxo_json(&slug)] })).await;
+    // O ingest só aceita slug [a-z0-9-]; fluxos antigos ainda podem ter outro formato, então grava direto.
+    ingest(&app, json!({ "fluxos": [fluxo_json(&format!("base-{s}"))] })).await;
+    db.execute("INSERT INTO fluxos (slug, nome) VALUES ($1, 'Fluxo com nome estranho')", &[&slug]).await.unwrap();
     let cod = tower_panel::web::url_seg(&slug);
     assert!(!cod.contains(' ') && cod.contains("%20") && cod.contains("%C3%A9"));
-    let ck = cookie_valido();
-    let r = chamar(&app, "POST", &format!("/fluxos/{cod}/notas"), None, Some(&ck), Some(("application/x-www-form-urlencoded", "notas=x"))).await;
+    let ck = cookie_sessao(&u).await;
+    let r = painel_post(&app, &format!("/fluxos/{cod}/notas"), &ck, Some(("application/x-www-form-urlencoded", "notas=x"))).await;
     assert_eq!(r.status, 303);
     assert!(r.location.as_deref().unwrap().starts_with(&format!("/fluxos/{cod}?")), "{:?}", r.location);
     let pag = chamar(&app, "GET", &format!("/fluxos/{cod}"), None, Some(&ck), None).await;
@@ -227,7 +221,7 @@ async fn fluxo_recem_criado_nao_aparece_atrasado() {
     f["agenda"] = json!("* * * * *");
     f["nome"] = json!(format!("NOVO-{s}"));
     ingest(&app, json!({ "fluxos": [f] })).await;
-    let r = chamar(&app, "GET", "/", None, Some(&cookie_valido()), None).await;
+    let r = chamar(&app, "GET", "/", None, Some(&cookie_sessao(&u).await), None).await;
     let linha = r.corpo.split("<article").find(|t| t.contains(&format!("NOVO-{s}"))).expect("linha do fluxo");
     assert!(!linha.contains("atrasado"));
 }
@@ -258,7 +252,7 @@ async fn ingest_grava_e_atualiza_descricao_e_ausente_preserva() {
     assert_eq!(lê(&db, slug.clone()).await, "Versão nova.");
 
     // A página mostra a descrição escapada; fluxo sem descrição renderiza sem buraco.
-    let c = cookie_valido();
+    let c = cookie_sessao(&u).await;
     let r = chamar(&app, "GET", &format!("/fluxos/{slug}"), None, Some(&c), None).await;
     assert_eq!(r.status, 200);
     assert!(r.corpo.contains("Versão nova."));
@@ -278,7 +272,7 @@ async fn rodar_agora_tem_pagina_de_confirmacao_get_sem_efeito() {
     let (app, db, s) = (app(&u), direto(&u).await, sufixo());
     let slug = format!("conf-{s}");
     ingest(&app, json!({ "fluxos": [fluxo_json(&slug)] })).await;
-    let ck = cookie_valido();
+    let ck = cookie_sessao(&u).await;
     let r = chamar(&app, "GET", &format!("/fluxos/{slug}/rodar"), None, Some(&ck), None).await;
     assert_eq!(r.status, 200);
     assert!(r.corpo.contains(&format!("action=\"/fluxos/{slug}/rodar\"")) && r.corpo.contains("method=\"post\""));
@@ -286,4 +280,354 @@ async fn rodar_agora_tem_pagina_de_confirmacao_get_sem_efeito() {
     assert_eq!(n, 0, "o GET não pode enfileirar nada");
     assert_eq!(chamar(&app, "GET", "/fluxos/nao-existe-x/rodar", None, Some(&ck), None).await.status, 404);
     assert_eq!(chamar(&app, "GET", &format!("/fluxos/{slug}/rodar"), None, None, None).await.status, 303);
+}
+
+// ---------- 0005: ingest correto ----------
+
+fn agora_rfc(menos_min: i64) -> String {
+    (chrono::Utc::now() - chrono::Duration::minutes(menos_min)).to_rfc3339()
+}
+
+#[tokio::test]
+async fn chave_igual_em_outro_fluxo_nao_sobrescreve() {
+    let Some(u) = url() else { return };
+    let (app, db, s) = (app(&u), direto(&u).await, sufixo());
+    let (a, b, k) = (format!("fa-{s}"), format!("fb-{s}"), format!("mesma-{s}"));
+    let mut xa = exec_json(&k, &a, "sucesso", json!("2026-11-30T09:12:40-03:00"));
+    xa["log_final"] = json!("log do A");
+    let r = ingest(&app, json!({ "fluxos": [fluxo_json(&a), fluxo_json(&b)], "execucoes": [xa] })).await;
+    assert_eq!(r.status, 200, "{}", r.corpo);
+    let mut xb = exec_json(&k, &b, "falha", json!("2026-11-30T09:12:40-03:00"));
+    xb["log_final"] = json!("log do B");
+    let r = ingest(&app, json!({ "execucoes": [xb] })).await;
+    assert_eq!(r.status, 200, "{}", r.corpo);
+    let linhas = db.query("SELECT fluxo, status, log_final FROM execucoes WHERE chave=$1 ORDER BY fluxo", &[&k]).await.unwrap();
+    assert_eq!(linhas.len(), 2, "uma linha por fluxo");
+    let da: Vec<_> = linhas.iter().filter(|r| r.get::<_, String>(0) == a).collect();
+    assert_eq!((da[0].get::<_, String>(1), da[0].get::<_, String>(2)), ("sucesso".to_string(), "log do A".to_string()));
+}
+
+#[tokio::test]
+async fn rodando_nao_rebaixa_estado_final() {
+    let Some(u) = url() else { return };
+    let (app, db, s) = (app(&u), direto(&u).await, sufixo());
+    let (slug, k) = (format!("final-{s}"), format!("k-{s}"));
+    ingest(&app, json!({ "fluxos": [fluxo_json(&slug)], "execucoes": [exec_json(&k, &slug, "falha", json!("2026-11-30T09:12:40-03:00"))] })).await;
+    // Reenvio atrasado do estado antigo.
+    let r = ingest(&app, json!({ "execucoes": [exec_json(&k, &slug, "rodando", Value::Null)] })).await;
+    assert_eq!(r.status, 200, "{}", r.corpo);
+    let r = db.query_one("SELECT status, fim IS NOT NULL, codigo_saida FROM execucoes WHERE chave=$1 AND fluxo=$2", &[&k, &slug]).await.unwrap();
+    assert_eq!(r.get::<_, String>(0), "falha");
+    assert!(r.get::<_, bool>(1));
+    assert_eq!(r.get::<_, Option<i32>>(2), Some(0));
+}
+
+#[tokio::test]
+async fn ingest_rejeita_dado_invalido_com_motivo() {
+    let Some(u) = url() else { return };
+    let (app, s) = (app(&u), sufixo());
+    let slug = format!("val-{s}");
+    let casos: Vec<(&str, Value, &str)> = vec![
+        ("inicio no futuro", json!({ "fluxos": [fluxo_json(&slug)], "execucoes": [{ "chave": "c", "fluxo": slug, "inicio": agora_rfc(-30), "fim": null, "status": "rodando" }] }), "futuro"),
+        ("fim antes do inicio", json!({ "fluxos": [fluxo_json(&slug)], "execucoes": [{ "chave": "c", "fluxo": slug, "inicio": agora_rfc(10), "fim": agora_rfc(20), "status": "sucesso" }] }), "fim anterior"),
+        ("visto_em no futuro", json!({ "fluxos": [fluxo_json(&slug)], "batimentos": [{ "fluxo": slug, "visto_em": agora_rfc(-30) }] }), "futuro"),
+        ("slug com maiúscula", json!({ "fluxos": [fluxo_json("Maiusculo")] }), "slug inválido"),
+        ("slug com espaço", json!({ "fluxos": [fluxo_json("com espaco")] }), "slug inválido"),
+        ("slug vazio", json!({ "fluxos": [fluxo_json("")] }), "slug inválido"),
+        ("slug de 129", json!({ "fluxos": [fluxo_json(&"a".repeat(129))] }), "slug inválido"),
+        ("nome de 129", json!({ "fluxos": [{ "slug": slug, "nome": "n".repeat(129) }] }), "nome"),
+        ("501 itens", json!({ "batimentos": (0..501).map(|_| json!({ "fluxo": slug, "visto_em": agora_rfc(1) })).collect::<Vec<_>>() }), "itens demais"),
+    ];
+    for (nome, corpo, motivo) in casos {
+        let r = ingest(&app, corpo).await;
+        assert_eq!(r.status, 400, "{nome}: {}", r.corpo);
+        assert!(r.corpo.contains(motivo), "{nome}: {}", r.corpo);
+    }
+    // Dentro dos limites: 5 minutos de relógio adiantado e 128 caracteres passam.
+    let slug128 = format!("{}{s}", "a".repeat(100));
+    let corpo = json!({ "fluxos": [fluxo_json(&slug128)], "batimentos": [{ "fluxo": slug128, "visto_em": agora_rfc(-3) }] });
+    assert_eq!(ingest(&app, corpo).await.status, 200);
+    let quinhentos = json!({ "batimentos": (0..500).map(|_| json!({ "fluxo": slug128, "visto_em": agora_rfc(1) })).collect::<Vec<_>>() });
+    assert_eq!(ingest(&app, quinhentos).await.status, 200);
+}
+
+#[tokio::test]
+async fn log_final_e_truncado_em_64kib_mantendo_o_fim() {
+    let Some(u) = url() else { return };
+    let (app, db, s) = (app(&u), direto(&u).await, sufixo());
+    let (slug, k) = (format!("log-{s}"), format!("k-{s}"));
+    let mut x = exec_json(&k, &slug, "sucesso", json!("2026-11-30T09:12:40-03:00"));
+    x["log_final"] = json!(format!("{}FIM", "é".repeat(100_000)));
+    assert_eq!(ingest(&app, json!({ "fluxos": [fluxo_json(&slug)], "execucoes": [x] })).await.status, 200);
+    let log: String = db.query_one("SELECT log_final FROM execucoes WHERE chave=$1", &[&k]).await.unwrap().get(0);
+    assert!(log.len() <= 64 * 1024 && log.len() > 64 * 1024 - 4, "{}", log.len());
+    assert!(log.ends_with("FIM"));
+}
+
+#[tokio::test]
+async fn pagina_gigante_nao_estoura() {
+    let Some(u) = url() else { return };
+    let (app, s) = (app(&u), sufixo());
+    let slug = format!("pag-{s}");
+    ingest(&app, json!({ "fluxos": [fluxo_json(&slug)] })).await;
+    let ck = cookie_sessao(&u).await;
+    for p in ["9223372036854775807", "-5", "0", "100000000"] {
+        let r = chamar(&app, "GET", &format!("/fluxos/{slug}?pagina={p}"), None, Some(&ck), None).await;
+        assert_eq!(r.status, 200, "pagina={p}");
+    }
+}
+
+#[tokio::test]
+async fn home_sem_meta_refresh_e_com_link_atualizar() {
+    let Some(u) = url() else { return };
+    let r = chamar(&app(&u), "GET", "/", None, Some(&cookie_sessao(&u).await), None).await;
+    assert_eq!(r.status, 200);
+    assert!(!r.corpo.contains("http-equiv=\"refresh\""));
+    assert!(r.corpo.contains(">Atualizar</a>"));
+}
+
+// ---------- 0005: login, sessão, origem ----------
+
+const FORM: &str = "application/x-www-form-urlencoded";
+
+fn ip_unico(s: &str) -> String {
+    format!("ip-{s}")
+}
+
+fn cookie_do_login(r: &Resp) -> String {
+    r.set_cookie.as_deref().expect("cookie").split(';').next().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn login_certo_cria_sessao_de_7_dias_e_errado_demora() {
+    let Some(u) = url() else { return };
+    let (app, db) = (app(&u), direto(&u).await);
+    let ip = ip_unico(&sufixo());
+    let h = [("x-forwarded-for", ip.as_str())];
+    let t = std::time::Instant::now();
+    let r = chamar_h(&app, "POST", "/login", None, None, Some((FORM, "senha=errada")), &h).await;
+    assert_eq!(r.status, 401);
+    assert!(r.set_cookie.is_none());
+    assert!(t.elapsed() >= std::time::Duration::from_millis(990));
+    let r = chamar_h(&app, "POST", "/login", None, None, Some((FORM, &format!("senha={SENHA}"))), &h).await;
+    assert_eq!(r.status, 303);
+    let c = r.set_cookie.clone().expect("cookie");
+    for atributo in ["HttpOnly", "Secure", "SameSite=Lax", "Max-Age=604800"] {
+        assert!(c.contains(atributo), "falta {atributo}");
+    }
+    let ck = cookie_do_login(&r);
+    assert_eq!(chamar(&app, "GET", "/", None, Some(&ck), None).await.status, 200);
+    let id = ck.split_once('=').unwrap().1.split('.').next().unwrap().to_string();
+    let dias: f64 = db
+        .query_one("SELECT EXTRACT(EPOCH FROM (expira_em - criada_em))::float8 / 86400 FROM sessoes WHERE id=$1", &[&id])
+        .await
+        .unwrap()
+        .get(0);
+    assert!((dias - 7.0).abs() < 0.01, "{dias}");
+}
+
+#[tokio::test]
+async fn login_com_mais_de_10_falhas_em_15_min_da_429() {
+    let Some(u) = url() else { return };
+    let (app, db) = (app(&u), direto(&u).await);
+    let ip = ip_unico(&sufixo());
+    let tentativas: Vec<_> = (0..10)
+        .map(|_| {
+            let (app, ip) = (app.clone(), ip.clone());
+            tokio::spawn(async move {
+                chamar_h(&app, "POST", "/login", None, None, Some((FORM, "senha=errada")), &[("x-forwarded-for", ip.as_str())]).await.status
+            })
+        })
+        .collect();
+    for t in tentativas {
+        assert_eq!(t.await.unwrap(), 401);
+    }
+    // A 11ª é barrada mesmo com a senha certa, sem criar cookie.
+    let h = [("x-forwarded-for", ip.as_str())];
+    let r = chamar_h(&app, "POST", "/login", None, None, Some((FORM, &format!("senha={SENHA}"))), &h).await;
+    assert_eq!(r.status, 429);
+    assert!(r.set_cookie.is_none());
+    // Outro IP não é afetado.
+    let outro = ip_unico(&format!("{}x", sufixo()));
+    let r = chamar_h(&app, "POST", "/login", None, None, Some((FORM, &format!("senha={SENHA}"))), &[("x-forwarded-for", outro.as_str())]).await;
+    assert_eq!(r.status, 303);
+    // Passada a janela de 15 minutos, volta a aceitar.
+    db.execute("UPDATE login_tentativas SET em = now() - interval '16 minutes' WHERE ip=$1", &[&ip]).await.unwrap();
+    let r = chamar_h(&app, "POST", "/login", None, None, Some((FORM, &format!("senha={SENHA}"))), &h).await;
+    assert_eq!(r.status, 303);
+}
+
+#[tokio::test]
+async fn sessao_revogada_ou_vencida_nao_entra() {
+    let Some(u) = url() else { return };
+    let (app, db) = (app(&u), direto(&u).await);
+    let ip = ip_unico(&sufixo());
+    let login = chamar_h(&app, "POST", "/login", None, None, Some((FORM, &format!("senha={SENHA}"))), &[("x-forwarded-for", ip.as_str())]).await;
+    let ck = cookie_do_login(&login);
+    assert_eq!(chamar(&app, "GET", "/comandos", None, Some(&ck), None).await.status, 200);
+    let r = painel_post(&app, "/sair", &ck, None).await;
+    assert_eq!(r.status, 303);
+    assert!(r.set_cookie.unwrap().contains("Max-Age=0"));
+    let id = ck.split_once('=').unwrap().1.split('.').next().unwrap().to_string();
+    let rev: bool = db.query_one("SELECT revogada_em IS NOT NULL FROM sessoes WHERE id=$1", &[&id]).await.unwrap().get(0);
+    assert!(rev);
+    // O mesmo cookie, com assinatura boa, já não vale.
+    let r = chamar(&app, "GET", "/comandos", None, Some(&ck), None).await;
+    assert_eq!((r.status, r.location.as_deref()), (303, Some("/login")));
+    let r = painel_post(&app, "/fluxos/x/rodar", &ck, None).await;
+    assert_eq!(r.status, 303);
+
+    // Vencida no banco: também não entra.
+    let ck2 = cookie_sessao(&u).await;
+    assert_eq!(chamar(&app, "GET", "/comandos", None, Some(&ck2), None).await.status, 200);
+    let id2 = ck2.split_once('=').unwrap().1.split('.').next().unwrap().to_string();
+    db.execute("UPDATE sessoes SET expira_em = now() - interval '1 minute' WHERE id=$1", &[&id2]).await.unwrap();
+    assert_eq!(chamar(&app, "GET", "/comandos", None, Some(&ck2), None).await.status, 303);
+}
+
+#[tokio::test]
+async fn post_do_painel_exige_mesma_origem() {
+    let Some(u) = url() else { return };
+    let (app, db, s) = (app(&u), direto(&u).await, sufixo());
+    let slug = format!("csrf-{s}");
+    ingest(&app, json!({ "fluxos": [fluxo_json(&slug)] })).await;
+    let ck = cookie_sessao(&u).await;
+    let pausar = format!("/fluxos/{slug}/pausar");
+    let pausado = || async { db.query_one("SELECT pausado FROM fluxos WHERE slug=$1", &[&slug]).await.unwrap().get::<_, bool>(0) };
+    let corpo = Some((FORM, "pausado=true"));
+    let tentativas: Vec<(&str, Vec<(&str, &str)>)> = vec![
+        ("sem Origin nem Sec-Fetch-Site", vec![]),
+        ("Origin de outro site", vec![("host", "tower.exemplo.com"), ("origin", "https://malvado.exemplo.com")]),
+        ("Origin null", vec![("host", "tower.exemplo.com"), ("origin", "null")]),
+        ("Sec-Fetch-Site cross-site", vec![("sec-fetch-site", "cross-site")]),
+        ("Sec-Fetch-Site same-site", vec![("sec-fetch-site", "same-site")]),
+        ("Origin sem Host", vec![("origin", "https://tower.exemplo.com")]),
+    ];
+    for (nome, h) in tentativas {
+        let r = chamar_h(&app, "POST", &pausar, None, Some(&ck), corpo, &h).await;
+        assert_eq!(r.status, 403, "{nome}");
+        assert!(!pausado().await, "{nome}: o estado não pode mudar");
+    }
+    for uri in [format!("/fluxos/{slug}/rodar"), format!("/fluxos/{slug}/notas"), "/sair".to_string()] {
+        assert_eq!(chamar_h(&app, "POST", &uri, None, Some(&ck), Some((FORM, "notas=x")), &[]).await.status, 403, "{uri}");
+    }
+    // Origin igual ao Host passa; Sec-Fetch-Site same-origin também.
+    let h = [("host", "tower.exemplo.com"), ("origin", "https://tower.exemplo.com")];
+    assert_eq!(chamar_h(&app, "POST", &pausar, None, Some(&ck), corpo, &h).await.status, 303);
+    assert!(pausado().await);
+    let r = painel_post(&app, &pausar, &ck, Some((FORM, "pausado=false"))).await;
+    assert_eq!(r.status, 303);
+    assert!(!pausado().await);
+}
+
+// ---------- 0005: comando que vence, retenção, alertas, migrações ----------
+
+#[tokio::test]
+async fn comando_vencido_nao_e_entregue_e_nao_trava_um_novo() {
+    let Some(u) = url() else { return };
+    let (app, db, s) = (app(&u), direto(&u).await, sufixo());
+    let slug = format!("venc-{s}");
+    ingest(&app, json!({ "fluxos": [fluxo_json(&slug)] })).await;
+    let ck = cookie_sessao(&u).await;
+    let r = painel_post(&app, &format!("/fluxos/{slug}/rodar"), &ck, None).await;
+    assert!(r.location.unwrap().contains("rodar_ok"));
+    // O estado traz o comando com expira_em, cerca de 1 h à frente.
+    let v: Value = serde_json::from_str(&chamar(&app, "GET", "/api/agente/estado", Some(TOKEN), None, None).await.corpo).unwrap();
+    let cmd = v["comandos"].as_array().unwrap().iter().find(|c| c["fluxo"] == json!(slug)).expect("pendente").clone();
+    assert!(cmd["expira_em"].is_string());
+    let horas: f64 = db
+        .query_one("SELECT EXTRACT(EPOCH FROM (expira_em - criado_em))::float8 / 3600 FROM comandos WHERE id=$1", &[&cmd["id"].as_i64().unwrap()])
+        .await
+        .unwrap()
+        .get(0);
+    assert!((horas - 1.0).abs() < 0.01, "{horas}");
+    // Vencido: some do estado.
+    db.execute("UPDATE comandos SET expira_em = now() - interval '1 minute' WHERE fluxo=$1", &[&slug]).await.unwrap();
+    let v: Value = serde_json::from_str(&chamar(&app, "GET", "/api/agente/estado", Some(TOKEN), None, None).await.corpo).unwrap();
+    assert!(!v["comandos"].as_array().unwrap().iter().any(|c| c["fluxo"] == json!(slug)), "comando vencido entregue");
+    // E não bloqueia um novo pedido.
+    let r = painel_post(&app, &format!("/fluxos/{slug}/rodar"), &ck, None).await;
+    assert!(r.location.unwrap().contains("rodar_ok"));
+    let n: i64 = db.query_one("SELECT count(*) FROM comandos WHERE fluxo=$1 AND entregue_em IS NULL", &[&slug]).await.unwrap().get(0);
+    assert_eq!(n, 1);
+}
+
+struct Contador(std::sync::Mutex<Vec<String>>);
+
+impl tower_panel::alertas::Notificador for Contador {
+    fn notificar(&self, a: &tower_panel::alertas::AlertaNovo) {
+        self.0.lock().unwrap().push(a.fluxo.clone());
+    }
+}
+
+/// Um teste só chama a verificação (ela mexe no banco todo), para a contagem de avisos ser exata.
+#[tokio::test]
+async fn verificacao_agendada_alerta_uma_vez_resolve_e_aplica_retencao() {
+    let Some(u) = url() else { return };
+    let (app, db, s) = (app(&u), direto(&u).await, sufixo());
+    let (slug, ok) = (format!("atras-{s}"), format!("emdia-{s}"));
+    // Agenda anual com criação antiga e nenhuma atividade: atrasado. O outro bate agora: em dia.
+    for (sl, criado) in [(&slug, "2020-01-01T00:00:00Z"), (&ok, "2020-01-01T00:00:00Z")] {
+        db.execute(
+            "INSERT INTO fluxos (slug, nome, agenda, criado_em) VALUES ($1, $1, '0 0 1 1 *', $2::text::timestamptz)",
+            &[sl, &criado],
+        )
+        .await
+        .unwrap();
+    }
+    ingest(&app, json!({ "batimentos": [{ "fluxo": ok, "visto_em": agora_rfc(0) }] })).await;
+    let antiga = ("a", format!("velha-{s}"));
+    db.execute(
+        "INSERT INTO execucoes (chave, fluxo, inicio, fim, status) VALUES ($1, $2, now() - interval '400 days', now() - interval '400 days', 'sucesso')",
+        &[&antiga.1, &slug],
+    )
+    .await
+    .unwrap();
+
+    let mut cli = tower_panel::db::Db::new(&u).client().await.unwrap();
+    let notif = Contador(Default::default());
+    let r1 = tower_panel::alertas::verificar(&mut cli, chrono::Utc::now(), 90, &notif).await.unwrap();
+    assert!(r1.execucoes_apagadas >= 1, "retenção não apagou a execução de 400 dias");
+    let r2 = tower_panel::alertas::verificar(&mut cli, chrono::Utc::now(), 90, &notif).await.unwrap();
+    assert_eq!(r2.abertos, 0, "{:?} a segunda verificação não abre alerta de novo", notif.0.lock().unwrap());
+    let avisos = notif.0.lock().unwrap().iter().filter(|f| **f == slug).count();
+    assert_eq!(avisos, 1, "avisou {avisos} vezes");
+    assert!(!notif.0.lock().unwrap().contains(&ok));
+    let abertos: i64 = db.query_one("SELECT count(*) FROM alertas WHERE fluxo=$1 AND resolvido_em IS NULL", &[&slug]).await.unwrap().get(0);
+    assert_eq!(abertos, 1);
+    let velha: i64 = db.query_one("SELECT count(*) FROM execucoes WHERE chave=$1", &[&antiga.1]).await.unwrap().get(0);
+    assert_eq!(velha, 0);
+
+    // Chegou atividade: o alerta é resolvido e não reabre.
+    ingest(&app, json!({ "batimentos": [{ "fluxo": slug, "visto_em": agora_rfc(0) }] })).await;
+    tower_panel::alertas::verificar(&mut cli, chrono::Utc::now(), 90, &notif).await.unwrap();
+    let r = db.query_one("SELECT count(*) FILTER (WHERE resolvido_em IS NULL), count(*) FROM alertas WHERE fluxo=$1", &[&slug]).await.unwrap();
+    assert_eq!((r.get::<_, i64>(0), r.get::<_, i64>(1)), (0, 1));
+
+    // Pela rota: o CRON_SECRET abre (GET do cron do Vercel e POST manual), o token do agente não.
+    for metodo in ["POST", "GET"] {
+        let r = chamar(&app, metodo, "/api/tarefas/verificar", Some(CRON), None, None).await;
+        assert_eq!(r.status, 200, "{metodo}: {}", r.corpo);
+        let v: Value = serde_json::from_str(&r.corpo).unwrap();
+        for k in ["atrasados", "abertos", "resolvidos", "comandos_expirados", "execucoes_apagadas"] {
+            assert!(v[k].is_number(), "{k}");
+        }
+    }
+    assert_eq!(chamar(&app, "POST", "/api/tarefas/verificar", Some(TOKEN), None, None).await.status, 401);
+}
+
+#[tokio::test]
+async fn migracoes_aplicam_so_o_que_falta() {
+    let Some(u) = url() else { return };
+    let _ = app(&u);
+    let mut cli = tower_panel::db::Db::new(&u).client().await.unwrap();
+    let antes = cli.query("SELECT versao, aplicada_em FROM schema_migrations ORDER BY versao", &[]).await.unwrap();
+    let versoes: Vec<String> = antes.iter().map(|r| r.get(0)).collect();
+    assert!(versoes.starts_with(&["0001".to_string(), "0002_seguro".to_string()]), "{versoes:?}");
+    tower_panel::db::migrar(&mut cli).await.unwrap();
+    let depois = cli.query("SELECT versao, aplicada_em FROM schema_migrations ORDER BY versao", &[]).await.unwrap();
+    assert_eq!(antes.len(), depois.len());
+    for (a, d) in antes.iter().zip(&depois) {
+        assert_eq!(a.get::<_, DateTimeAny>(1), d.get::<_, DateTimeAny>(1), "migração reaplicada");
+    }
 }
