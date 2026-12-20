@@ -222,8 +222,8 @@ async fn fluxo_recem_criado_nao_aparece_atrasado() {
     f["nome"] = json!(format!("NOVO-{s}"));
     ingest(&app, json!({ "fluxos": [f] })).await;
     let r = chamar(&app, "GET", "/", None, Some(&cookie_sessao(&u).await), None).await;
-    let linha = r.corpo.split("<article").find(|t| t.contains(&format!("NOVO-{s}"))).expect("linha do fluxo");
-    assert!(!linha.contains("atrasado"));
+    let linha = r.corpo.split("class=\"fila-lin").find(|t| t.contains(&format!("NOVO-{s}"))).expect("linha do fluxo");
+    assert!(!linha.contains("p-atrasado") && !linha.contains("Vencido"), "{linha}");
 }
 
 #[tokio::test]

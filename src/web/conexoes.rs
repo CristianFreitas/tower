@@ -34,6 +34,30 @@ fn aviso_cofre(ligado: bool) -> Markup {
     }
 }
 
+/// Estado da credencial por texto, forma e cor; "aguardando" e "dado velho" quando falta ou passou do esperado.
+pub(super) fn selo_cred(l: &cofre::Linha, agora: DateTime<Utc>) -> Markup {
+    let est = l.estado(agora);
+    let (classe, forma) = match est.as_str() {
+        "revogada" => ("pausado", "pausado"),
+        "vencida" => ("atrasado", "atrasado"),
+        "falhando" => ("falha", "falha"),
+        "ok" => ("sucesso", "sucesso"),
+        _ => ("parcial", "parcial"),
+    };
+    html! {
+        span class="selos" {
+            (selo_estado(classe, forma, &est))
+            @if l.ativa(agora) {
+                @match l.ultimo_uso {
+                    None => { (selo_estado("aguardando", "aguardando", "Aguardando primeiro uso")) }
+                    Some(u) if (agora - u).num_days() >= 7 => { (selo_estado("velho", "velho", &format!("Dado velho: sem uso há {} d", (agora - u).num_days()))) }
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
 pub(super) async fn lista(State(st): S, p: Painel) -> Response {
     exigir!(p, Papel::Operador);
     let cli = cli!(st);
@@ -41,9 +65,22 @@ pub(super) async fn lista(State(st): S, p: Painel) -> Response {
     let agora = st.agora();
     let dono = p.info.papel == Papel::Dono;
     let corpo = html! {
-        div class="cab" { h1 { "Conexões" } p { "Credenciais que a Tower guarda cifradas e usa em nome dos agentes. O segredo nunca é mostrado depois de salvo." } }
+        div class="cab-op" {
+            div {
+                p class="migalha" { (p.info.org_nome) " · " (plural(linhas.len(), "conexão", "conexões")) @if p.info.demo { span class="fic" { "Cenário simulado" } } }
+                h1 { "Conexões" }
+                p { "Credenciais que a Tower guarda cifradas e usa em nome dos agentes. O segredo nunca é mostrado depois de salvo." }
+            }
+            @if dono && st.chave_cofre().is_some() { a class="botao sinal" href="/conexoes/nova/github" { "Nova conexão GitHub" } }
+        }
         (aviso_cofre(st.chave_cofre().is_some()))
-        @if dono && st.chave_cofre().is_some() { p { a class="botao" href="/conexoes/nova/github" { "Nova conexão GitHub" } } }
+        @if linhas.is_empty() {
+            div class="painel vazio-estado" {
+                b { "Nenhuma conexão ainda" }
+                p { "Quando um agente precisar de uma credencial, ela entra aqui cifrada, com o que ele pode fazer e a trilha de cada uso." }
+                @if dono && st.chave_cofre().is_some() { a class="botao sinal" href="/conexoes/nova/github" { "Criar a primeira conexão" } }
+            }
+        } @else {
         div class="painel tab" {
             table class="tabela" {
                 thead { tr { th { "Nome" } th { "Tipo" } th { "Escopos" } th { "Agentes" } th { "Último uso" } th { "Chamadas 24 h" } th { "Estado" } th { "" } } }
@@ -56,7 +93,7 @@ pub(super) async fn lista(State(st): S, p: Painel) -> Response {
                             td data-r="Agentes" { (l.agentes.join(", ")) }
                             td data-r="Último uso" { (quando_opt(l.ultimo_uso, agora)) }
                             td data-r="Chamadas 24 h" class="num" { (l.chamadas_24h) }
-                            td data-r="Estado" { (l.estado(agora)) }
+                            td data-r="Estado" { (selo_cred(l, agora)) }
                             td data-r="" {
                                 @if dono && l.ativa(agora) && st.chave_cofre().is_some() {
                                     form method="post" action=(format!("/conexoes/{}/girar", l.id)) {
@@ -71,9 +108,9 @@ pub(super) async fn lista(State(st): S, p: Painel) -> Response {
                             }
                         }
                     }
-                    @if linhas.is_empty() { tr { td colspan="8" data-r="" class="mudo" { "Nenhuma conexão." } } }
                 }
             }
+        }
         }
     };
     sem_cache(pagina(Some(&p), "Conexões", "/conexoes", corpo).into_response())
@@ -86,7 +123,7 @@ pub(super) async fn detalhe(State(st): S, p: Painel, Path(id): Path<i64>) -> Res
     let trilha = tenta!(cofre::trilha(&cli, p.org(), id).await);
     let agora = st.agora();
     let corpo = html! {
-        div class="cab" { h1 { (c.nome) } p { (selo_tipo(&c.tipo)) " · termina em " (c.final4) " · " (c.estado(agora)) } }
+        div class="cab" { h1 { (c.nome) } p { (selo_tipo(&c.tipo)) " · termina em " (c.final4) " · " (selo_cred(&c, agora)) } }
         div class="painel" {
             h2 { "Acesso" }
             p { "Escopos: " (c.escopos.join(", ")) }

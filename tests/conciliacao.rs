@@ -150,7 +150,7 @@ async fn cenario_120_113_7_de_ponta_a_ponta() {
         assert!(a.link.ends_with(&format!("/incidentes/{id}")));
     }
     let home = c.pagina(&ck, "/").await;
-    assert!(home.corpo.contains("incidentes abertos"), "{}", home.corpo);
+    assert!(home.corpo.contains("1 fluxo precisa de você") && home.corpo.contains(&format!("/incidentes/{id}")), "{}", home.corpo);
 
     // Tela do incidente: 7 de 120, só os 8 primeiros caracteres dos faltantes, nunca o ID nem o hash inteiro.
     let det = c.pagina(&ck, &format!("/incidentes/{id}")).await;
@@ -176,7 +176,7 @@ async fn cenario_120_113_7_de_ponta_a_ponta() {
     c.cron().await;
     assert_eq!(c.notif.eventos(), vec![(Evento::Aberto, "pedidos".to_string()), (Evento::Recuperado, "pedidos".to_string())]);
     let det = c.pagina(&ck, &format!("/incidentes/{id}")).await;
-    assert_eq!(det.corpo.matches("Confirmação tardia").count(), 7);
+    assert!(det.corpo.contains("7 confirmações tardias"), "as 7 confirmações tardias aparecem agrupadas em uma linha");
     assert!(det.corpo.contains("Recuperado: todos os itens confirmados") && det.corpo.contains("Lote aberto"));
     let lista = c.pagina(&ck, "/incidentes").await;
     assert!(lista.corpo.contains("Recuperado"), "{}", lista.corpo);

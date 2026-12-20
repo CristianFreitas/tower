@@ -77,7 +77,11 @@ type S = State<Arc<Estado>>;
 
 pub fn router(estado: Arc<Estado>) -> Router {
     Router::new()
-        .route("/", get(inicio))
+        .route("/", get(operacao::inicio))
+        .route("/agentes", get(agentes::agentes_pagina))
+        .route("/permissoes", get(agentes::permissoes_pagina))
+        .route("/conectar", get(agentes::conectar_pagina))
+        .route("/estatico/{arquivo}", get(estatico))
         .route("/login", get(login_form).post(login_enviar.layer(DefaultBodyLimit::max(LIMITE_LOGIN))))
         .route("/sair", post(sair))
         .route("/org/trocar", post(trocar_org))
@@ -172,7 +176,23 @@ fn ip_cliente(h: &HeaderMap) -> String {
     ip.trim().chars().take(64).collect()
 }
 
-pub const CSP: &str = "default-src 'self'; style-src 'unsafe-inline'; img-src 'self' data:; form-action 'self'";
+pub const CSP: &str = "default-src 'self'; style-src 'unsafe-inline'; font-src 'self'; img-src 'self' data:; form-action 'self'";
+
+static FONTE_WOFF2: &[u8] = include_bytes!("../static/HankenGrotesk-latin.woff2");
+static FONTE_LICENCA: &[u8] = include_bytes!("../static/OFL.txt");
+
+/// Arquivos estáticos embutidos (fonte e licença); públicos e imutáveis.
+async fn estatico(Path(arquivo): Path<String>) -> Response {
+    let (tipo, corpo): (&'static str, &'static [u8]) = match arquivo.as_str() {
+        "HankenGrotesk-latin.woff2" => ("font/woff2", FONTE_WOFF2),
+        "OFL.txt" => ("text/plain; charset=utf-8", FONTE_LICENCA),
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    let mut r = Response::new(axum::body::Body::from(corpo));
+    r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(tipo));
+    r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=31536000, immutable"));
+    r
+}
 
 async fn guarda(State(st): S, req: Request, next: Next) -> Response {
     let mut r = guarda_interna(st, req, next).await;
@@ -181,6 +201,10 @@ async fn guarda(State(st): S, req: Request, next: Next) -> Response {
     h.insert("content-security-policy", HeaderValue::from_static(CSP));
     h.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
     h.insert("x-content-type-options", HeaderValue::from_static("nosniff"));
+    // Páginas do painel mostram dado vivo (e às vezes um segredo uma única vez): nunca em cache.
+    if !h.contains_key(header::CACHE_CONTROL) {
+        h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
     r
 }
 
@@ -299,7 +323,7 @@ async fn guarda_interna(st: Arc<Estado>, mut req: Request, next: Next) -> Respon
         drop(cli);
         req.extensions_mut().insert(Api { token_id: acesso.id, org: acesso.org });
     } else {
-        if caminho != "/login" && caminho != "/sair" {
+        if caminho != "/login" && caminho != "/sair" && !caminho.starts_with("/estatico/") {
             let info = match cookie_sessao_id(cfg, h) {
                 None => None,
                 Some(id) => {
@@ -368,6 +392,8 @@ fn icone(estado: &str) -> Markup {
         "atrasado" => r#"<circle cx="6" cy="6" r="5"/><path d="M6 3.2V6l2 1.3"/>"#,
         "pausado" => r#"<circle cx="6" cy="6" r="5"/><path d="M4.6 3.9v4.2M7.4 3.9v4.2"/>"#,
         "pendente" => r#"<circle cx="6" cy="6" r="5"/><path d="M3.4 6h.01M6 6h.01M8.6 6h.01"/>"#,
+        "parcial" => r#"<circle cx="6" cy="6" r="5"/><path d="M6 1v10" /><path d="M6 1a5 5 0 010 10z" fill="currentColor"/>"#,
+        "velho" => r#"<circle cx="6" cy="6" r="5"/><path d="M2.6 9.4l6.8-6.8"/>"#,
         _ => r#"<circle cx="6" cy="6" r="5" stroke-dasharray="2 2"/>"#,
     };
     html! {
@@ -394,33 +420,18 @@ fn pilula(estado: &str) -> Markup {
     html! { span class=(format!("pilula p-{estado}")) { (icone(estado)) (rotulo_status(estado)) } }
 }
 
+/// Selo de estado com classe, forma e texto próprios (estado nunca só por cor).
+fn selo_estado(classe: &str, forma: &str, texto: &str) -> Markup {
+    html! { span class=(format!("pilula p-{classe}")) { (icone(forma)) (texto) } }
+}
+
 fn pilula_status(st: Option<&str>) -> Markup {
     pilula(st.unwrap_or("vazio"))
 }
 
-/// Ícones de 24x24 da navegação (traço, herdam a cor do texto).
-fn icone_nav(nome: &str) -> Markup {
-    let formas = match nome {
-        "geral" => r#"<rect x="3" y="3" width="7.5" height="7.5" rx="1.8"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.8"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.8"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.8"/>"#,
-        "analises" => r#"<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>"#,
-        "chave" => r#"<circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M16 7l3 3M14 9l2 2"/>"#,
-        "pessoas" => r#"<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c0-3.6 2.9-6 6.5-6s6.5 2.4 6.5 6M16 4.8a3.5 3.5 0 010 6.4M18 14.4c2 .8 3.5 2.6 3.5 5.6"/>"#,
-        "lista" => r#"<path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/>"#,
-        "conexoes" => r#"<path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 01-12 0zM12 17v4"/>"#,
-        "alerta" => r#"<path d="M12 3.5l9.5 16.5h-19zM12 10v4.5M12 17.2h.01"/>"#,
-        "comandos" => r#"<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M7.5 9.5l3 2.5-3 2.5M13 15h4"/>"#,
-        _ => r#"<path d="M14 4h4a2 2 0 012 2v12a2 2 0 01-2 2h-4M10 16l-4-4 4-4M6 12h10"/>"#,
-    };
-    html! {
-        svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" {
-            (PreEscaped(formas))
-        }
-    }
-}
-
 const LOGO: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5v17M8.5 20.5h7M8.5 9.5L12 3.5l3.5 6M6.5 16L12 9l5.5 7"/></svg>"#;
 
-const FAVICON: &str = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%233358d4'/%3E%3Cpath d='M16 6v20M11.5 26h9M11.5 13L16 6l4.5 7M9 21l7-9 7 9' fill='none' stroke='white' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E";
+const FAVICON: &str = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%230d0d0c'/%3E%3Cpath d='M16 6v20M11.5 26h9M11.5 13L16 6l4.5 7M9 21l7-9 7 9' fill='none' stroke='%23ffe600' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E";
 
 fn cabeca(titulo: &str) -> Markup {
     html! {
@@ -428,19 +439,26 @@ fn cabeca(titulo: &str) -> Markup {
         meta name="viewport" content="width=device-width, initial-scale=1";
         meta name="color-scheme" content="light dark";
         link rel="icon" href=(FAVICON);
+        link rel="preload" href="/estatico/HankenGrotesk-latin.woff2" as="font" type="font/woff2" crossorigin;
         title { (titulo) " - Tower" }
         style { (PreEscaped(CSS)) }
     }
 }
 
 fn pagina(ctx: Option<&Painel>, titulo: &str, ativo: &str, corpo: Markup) -> Markup {
-    let item = |href: &str, icone: &str, nome: &str| {
-        html! {
-            @if ativo == href {
-                a class="nav" href=(href) aria-current="page" { (icone_nav(icone)) (nome) }
-            } @else {
-                a class="nav" href=(href) { (icone_nav(icone)) (nome) }
-            }
+    let operador = ctx.is_some_and(|c| c.info.papel >= Papel::Operador);
+    let dono = ctx.is_some_and(|c| c.info.papel == Papel::Dono);
+    let mut itens: Vec<(&str, &str)> = vec![("/", "Operação"), ("/incidentes", "Incidentes"), ("/agentes", "Agentes")];
+    if operador {
+        itens.push(("/conexoes", "Conexões"));
+    }
+    itens.push(("/permissoes", "Permissões"));
+    itens.push(("/conectar", "Conectar"));
+    let ativo_nav = |href: &str| ativo == href || (href != "/" && ativo.starts_with(href));
+    let links = html! {
+        @for (href, nome) in &itens {
+            @if ativo_nav(href) { a class="nav" href=(href) aria-current="page" { (nome) } }
+            @else { a class="nav" href=(href) { (nome) } }
         }
     };
     html! {
@@ -449,30 +467,42 @@ fn pagina(ctx: Option<&Painel>, titulo: &str, ativo: &str, corpo: Markup) -> Mar
             head { (cabeca(titulo)) }
             body {
                 a class="pular" href="#conteudo" { "Ir para o conteúdo" }
-                aside class="lateral" {
-                    a class="marca" href="/" aria-label="Tower, visão geral" { span class="logo" { (PreEscaped(LOGO)) } "Tower" }
+                header class="topo-app" {
+                    a class="marca" href="/" aria-label="Tower, operação" { span class="logo" { (PreEscaped(LOGO)) } "Tower" }
+                    nav class="nav-desk" aria-label="Principal" { (links) }
                     @if let Some(c) = ctx {
-                        div class="orgbox" {
-                            b { (c.info.org_nome) }
-                            span class="mudo" { (c.info.email) " · " (c.info.papel.texto()) }
-                            @if c.info.orgs.len() > 1 {
-                                form method="post" action="/org/trocar" {
-                                    label class="so-leitor" for="org_id" { "Trocar de organização" }
-                                    select id="org_id" name="org_id" {
-                                        @for (id, nome) in &c.info.orgs { option value=(id) selected[*id == c.info.org.0] { (nome) } }
+                        div class="quem" {
+                            @if c.info.demo { span class="fic" { "Dados fictícios" } }
+                            span class="org-nome" { (c.info.org_nome) }
+                            details class="conta" {
+                                summary { (c.info.email) }
+                                div class="gaveta" {
+                                    p { (c.info.org_nome) " · " (c.info.papel.texto()) }
+                                    @if c.info.orgs.len() > 1 {
+                                        form class="troca" method="post" action="/org/trocar" {
+                                            label for="org_id" { "Trocar de organização" }
+                                            select id="org_id" name="org_id" {
+                                                @for (id, nome) in &c.info.orgs { option value=(id) selected[*id == c.info.org.0] { (nome) } }
+                                            }
+                                            button type="submit" { "Trocar" }
+                                        }
                                     }
-                                    button type="submit" { "Trocar" }
+                                    a href="/analises" { "Análises" }
+                                    a href="/comandos" { "Comandos" }
+                                    @if dono {
+                                        a href="/config/tokens" { "Tokens" }
+                                        a href="/config/membros" { "Membros" }
+                                        a href="/auditoria" { "Auditoria" }
+                                    }
+                                    form method="post" action="/sair" { button type="submit" { "Sair" } }
                                 }
                             }
                         }
-                    }
-                    nav aria-label="Principal" {
-                        (item("/", "geral", "Visão geral")) (item("/analises", "analises", "Análises")) (item("/incidentes", "alerta", "Incidentes")) (item("/comandos", "comandos", "Comandos"))
-                        @if ctx.is_some_and(|c| c.info.papel == Papel::Dono) {
-                            (item("/conexoes", "conexoes", "Conexões")) (item("/config/tokens", "chave", "Tokens")) (item("/config/membros", "pessoas", "Membros")) (item("/auditoria", "lista", "Auditoria"))
+                        details class="menu-m" {
+                            summary { "Menu" }
+                            nav aria-label="Principal (celular)" { (links) }
                         }
                     }
-                    form class="sair" method="post" action="/sair" { button type="submit" { (icone_nav("sair")) "Sair" } }
                 }
                 main id="conteudo" class="conteudo" { (corpo) }
             }
@@ -496,7 +526,7 @@ fn legenda(itens: &[(&str, &str)]) -> Markup {
 fn pagina_erro(status: StatusCode, msg: &str) -> Response {
     let corpo = html! {
         div class="cab" { h1 { (status.as_u16()) } p { (msg) } }
-        p { a class="botao" href="/" { "Voltar à visão geral" } }
+        p { a class="botao" href="/" { "Voltar à operação" } }
     };
     (status, pagina(None, "Erro", "", corpo)).into_response()
 }
@@ -529,7 +559,9 @@ macro_rules! tenta {
     };
 }
 
+mod agentes;
 mod conexoes;
+mod operacao;
 
 // ---------- login ----------
 
@@ -550,7 +582,8 @@ fn tela_login(erro: Option<&str>) -> Markup {
                 main class="login" {
                     div class="painel" {
                         div class="marca" { span class="logo" { (PreEscaped(LOGO)) } "Tower" }
-                        p class="mudo" { "Painel das automações. Entre com seu e-mail e sua senha." }
+                        h1 { "Entrar" }
+                        p class="mudo" { "Painel das automações e dos agentes. Entre com seu e-mail e sua senha." }
                         @if let Some(m) = erro { p class="aviso" role="alert" { (m) } }
                         form method="post" action="/login" {
                             p { label for="email" { "E-mail" } }
@@ -646,155 +679,8 @@ fn plural(n: usize, um: &str, varios: &str) -> String {
     format!("{n} {}", if n == 1 { um } else { varios })
 }
 
-/// Frase do topo da visão geral.
-pub fn frase_resumo(falhas_24h: usize, atrasados: usize, longos: usize) -> String {
-    let mut p = Vec::new();
-    if falhas_24h > 0 {
-        p.push(format!("{} nas últimas 24 h", plural(falhas_24h, "falha", "falhas")));
-    }
-    if atrasados > 0 {
-        p.push(plural(atrasados, "atrasado", "atrasados"));
-    }
-    if longos > 0 {
-        p.push(format!("{longos} rodando além do normal"));
-    }
-    if p.is_empty() { "Tudo em dia".into() } else { p.join(", ") }
-}
-
-fn faixa(r: &dados::ResumoFluxo) -> Markup {
-    html! {
-        div class="faixa" role="group" aria-label="Últimas 14 execuções" {
-            @if r.faixa.is_empty() {
-                span class="vazia" { "Nenhuma execução ainda" }
-            }
-            @for (id, st) in &r.faixa {
-                a class=(format!("f-{st}")) href=(format!("/execucoes/{id}")) title=(format!("#{id}: {}", rotulo_status(st).to_lowercase()))
-                  aria-label=(format!("Execução {id}: {}", rotulo_status(st).to_lowercase())) {}
-            }
-        }
-    }
-}
-
-/// Motivos de atenção de um fluxo: (estado, detalhe).
-fn motivos(r: &dados::ResumoFluxo, agora: DateTime<Utc>) -> Vec<(&'static str, String)> {
-    let mut m = Vec::new();
-    if r.ultimo_status.as_deref() == Some("falha") {
-        let q = r.ultimo_inicio.map(|d| tempo::relativo(d, agora)).unwrap_or_default();
-        m.push(("falha", format!("a última execução falhou {q}")));
-    }
-    if atrasado(r, agora) {
-        let esp = agenda::anterior(&r.fluxo.agenda, agora).map(|d| tempo::relativo(d, agora)).unwrap_or_default();
-        m.push(("atrasado", format!("esperada {esp} e nada chegou desde então")));
-    }
-    if r.rodando_alem_do_normal(agora) {
-        let t = r.ultimo_inicio.map(|d| fmt_dur(Some((agora - d).num_seconds() as f64))).unwrap_or_default();
-        let normal = r.p90.map(|p| format!(" (normal: até {})", svg::formatar_dur(p))).unwrap_or_default();
-        m.push(("rodando", format!("rodando há {t}{normal}")));
-    }
-    m
-}
-
 fn atrasado(r: &dados::ResumoFluxo, agora: DateTime<Utc>) -> bool {
     agenda::atrasado(&r.fluxo.agenda, r.ultima_atividade(), r.fluxo.criado_em, r.fluxo.pausado, agora)
-}
-
-fn cartao(r: &dados::ResumoFluxo, agora: DateTime<Utc>) -> Markup {
-    let f = &r.fluxo;
-    let atras = atrasado(r, agora);
-    let problema = atras || r.ultimo_status.as_deref() == Some("falha");
-    let prox = if f.pausado { None } else { agenda::proxima(&f.agenda, agora) };
-    html! {
-        article class=(if problema { "cartao problema" } else { "cartao" }) {
-            div class="topo" {
-                h3 { a href=(format!("/fluxos/{}", url_seg(&f.slug))) { (f.nome) } }
-                div class="pilulas" {
-                    (pilula_status(r.ultimo_status.as_deref()))
-                    @if atras { (pilula("atrasado")) }
-                    @if f.pausado { (pilula("pausado")) }
-                }
-            }
-            @if !f.descricao.trim().is_empty() { p class="desc" { (f.descricao) } }
-            @if !f.agenda.trim().is_empty() {
-                p class="agenda" title=(format!("cron: {}", f.agenda)) { (icone("atrasado")) (agenda::descrever(&f.agenda)) }
-            }
-            dl class="meta" {
-                div { dt { "Última" } dd { (quando_opt(r.ultima_atividade(), agora)) } }
-                div { dt { "Próxima" } dd { (quando_opt(prox, agora)) } }
-                div { dt { "Duração" } dd { (fmt_dur(r.ultima_duracao)) } }
-            }
-            (faixa(r))
-        }
-    }
-}
-
-async fn inicio(State(st): S, p: Painel) -> Response {
-    let cli = cli!(st);
-    let resumos = tenta!(dados::resumos(&cli, p.org()).await);
-    let k = tenta!(dados::kpis(&cli, p.org()).await);
-    let n_incidentes = tenta!(conciliacao::contar_abertos(&cli, p.org()).await);
-    let agora = Utc::now();
-    let n_atrasados = resumos.iter().filter(|r| atrasado(r, agora)).count();
-    let n_longos = resumos.iter().filter(|r| r.rodando_alem_do_normal(agora)).count();
-    let n_pausados = resumos.iter().filter(|r| r.fluxo.pausado).count();
-    let mut grupos: Vec<(String, Vec<&dados::ResumoFluxo>)> = Vec::new();
-    for r in &resumos {
-        match grupos.last_mut() {
-            Some((p, v)) if *p == r.fluxo.projeto => v.push(r),
-            _ => grupos.push((r.fluxo.projeto.clone(), vec![r])),
-        }
-    }
-    let atencao: Vec<(&dados::ResumoFluxo, Vec<(&'static str, String)>)> =
-        resumos.iter().map(|r| (r, motivos(r, agora))).filter(|(_, m)| !m.is_empty()).collect();
-    let frase = frase_resumo(k.falhas_24h as usize, n_atrasados, n_longos);
-    let ok = atencao.is_empty() && k.falhas_24h == 0 && n_incidentes == 0;
-    let taxa = k.taxa_7d.map(|t| format!("{t:.0}%")).unwrap_or_else(|| "-".into());
-    let hora = agora.with_timezone(&Sao_Paulo).format("%H:%M");
-    let corpo = html! {
-        div class="resumo" {
-            div class=(format!("selo-grande {}", if ok { "p-sucesso" } else if n_atrasados > 0 && k.falhas_24h == 0 { "p-atrasado" } else { "p-falha" })) {
-                (icone(if ok { "sucesso" } else if n_atrasados > 0 && k.falhas_24h == 0 { "atrasado" } else { "falha" }))
-            }
-            div {
-                h1 { (frase) }
-                p { (plural(resumos.len(), "automação", "automações")) " monitoradas, atualizado às " (hora) ". " a href="/" { "Atualizar" } }
-            }
-        }
-        @if !atencao.is_empty() {
-            section class="atencao" aria-labelledby="h-atencao" {
-                h2 id="h-atencao" { "Precisa de atenção" }
-                ul {
-                    @for (r, ms) in &atencao {
-                        li {
-                            a href=(format!("/fluxos/{}", url_seg(&r.fluxo.slug))) { (r.fluxo.nome) }
-                            @for (estado, _) in ms { (pilula(estado)) }
-                            span class="mudo" { (ms.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>().join("; ")) }
-                        }
-                    }
-                }
-            }
-        }
-        div class="kpis" {
-            div class="kpi" { b { (k.execucoes_24h) } span { "execuções em 24 h" } }
-            div class="kpi" { b { (taxa) } span { "sucesso em 7 dias" } }
-            div class="kpi" { b { (k.falhas_24h) } span { "falhas em 24 h" } }
-            div class="kpi" { b { (n_atrasados) } span { "atrasadas" } }
-            div class="kpi" { b { (n_pausados) } span { "pausadas" } }
-            div class="kpi" { a href="/incidentes" { b { (n_incidentes) } span { "incidentes abertos" } } }
-        }
-        @for (proj, fl) in &grupos {
-            section class="grupo" {
-                h2 { (if proj.is_empty() { "Sem projeto" } else { proj.as_str() }) small { (plural(fl.len(), "automação", "automações")) } }
-                div class="cartoes" { @for r in fl { (cartao(r, agora)) } }
-            }
-        }
-        @if resumos.is_empty() {
-            div class="painel vazio-estado" {
-                b { "Nenhuma automação recebida ainda" }
-                "Assim que o agente local rodar o primeiro sincronizar, elas aparecem aqui."
-            }
-        }
-    };
-    pagina(Some(&p), "Visão geral", "/", corpo).into_response()
 }
 
 // ---------- detalhe do fluxo ----------
@@ -846,20 +732,22 @@ async fn fluxo_pagina(State(st): S, p: Painel, Path(slug): Path<String>, Query(q
     let prox = if f.pausado { None } else { agenda::proxima(&f.agenda, agora) };
     let taxa = num.taxa().map(|t| format!("{t:.0}%")).unwrap_or_else(|| "-".into());
     let corpo = html! {
-        a class="voltar" href="/" { "← Visão geral" }
+        a class="voltar" href="/" { "← Operação" }
         @if let Some(a) = q.aviso.as_deref().and_then(texto_aviso) { p class="aviso" role="status" { (a) } }
-        div class="painel" {
-            div class="cab" style="margin-bottom:0" {
-                p class="mudo" style="font-size:14px" { (if f.projeto.is_empty() { "Sem projeto" } else { f.projeto.as_str() }) }
+        div class="cab-op" {
+            div {
+                p class="migalha" { a href="/" { "Operação" } " · " (if f.projeto.is_empty() { "sem projeto" } else { f.projeto.as_str() }) @if p.info.demo { span class="fic" { "Cenário simulado" } } }
                 h1 { (f.nome) }
+                @if !f.descricao.trim().is_empty() { p { (f.descricao) } }
             }
-            div class="pilulas" style="margin-top:10px" {
-                (pilula_status(ultimo.map(|u| u.status.as_str())))
-                @if atras { (pilula("atrasado")) }
+            div class="pilulas" {
                 @if f.pausado { (pilula("pausado")) }
+                @else if atras { (pilula("atrasado")) span class="mudo" { "último ciclo " (quando_opt(ultimo.map(|u| u.inicio).max(f.ultimo_batimento), agora)) } }
+                (pilula_status(ultimo.map(|u| u.status.as_str())))
                 @if pendente { (pilula("pendente")) span class="mudo" { "comando aguardando o agente" } }
             }
-            @if !f.descricao.trim().is_empty() { p class="descricao" { (f.descricao) } }
+        }
+        div class="painel" {
             dl class="ficha" {
                 @if !f.agenda.trim().is_empty() {
                     dt { "Agenda" } dd { (agenda::descrever(&f.agenda)) " " code title="Expressão cron, fuso America/Sao_Paulo" { (f.agenda) } }
@@ -877,7 +765,7 @@ async fn fluxo_pagina(State(st): S, p: Painel, Path(slug): Path<String>, Query(q
                 @if pendente {
                     button class="primario" type="button" disabled { "Rodar agora" }
                 } @else {
-                    a class="botao primario" href=(format!("{base}/rodar")) { "Rodar agora" }
+                    a class="botao sinal" href=(format!("{base}/rodar")) { "Rodar agora" }
                 }
             } }
         }
@@ -911,21 +799,17 @@ async fn fluxo_pagina(State(st): S, p: Painel, Path(slug): Path<String>, Query(q
                 (legenda(&[("s-sucesso", "90% ou mais"), ("s-rodando", "60% a 89%"), ("s-falha", "abaixo de 60%"), ("s-pulada", "sem execução")]))
             }
         }
-        h2 id="execucoes" style="margin:22px 0 10px" { "Execuções" }
-        div class="painel tab" {
-            table class="tabela" {
-                thead { tr { th { "Execução" } th { "Início" } th { "Duração" } th { "Status" } th class="num" { "Saída" } } }
-                tbody {
+        h2 id="execucoes" style="margin:22px 0 10px" { "Linha do tempo das execuções" }
+        div class="painel" {
+            @if execs.is_empty() { p class="mudo" { "Sem execuções." } }
+            @else {
+                ol class="tempo" {
                     @for x in &execs {
-                        tr {
-                            td data-r="Execução" { a href=(format!("/execucoes/{}", x.id)) { "#" (x.id) } }
-                            td data-r="Início" { (quando(x.inicio, agora)) " " span class="mudo" { "(" (tempo::curto(x.inicio)) ")" } }
-                            td data-r="Duração" { (fmt_dur(x.duracao)) }
-                            td data-r="Status" { (pilula_status(Some(&x.status))) }
-                            td class="num" data-r="Saída" { (x.codigo_saida.map(|c| c.to_string()).unwrap_or_else(|| "-".into())) }
+                        li class=(if x.status == "falha" { "ruim" } else if x.status == "rodando" { "espera" } else { "feito" }) {
+                            i {} time datetime=(x.inicio.to_rfc3339()) { (tempo::curto(x.inicio)) " · " (tempo::relativo(x.inicio, agora)) }
+                            p { a href=(format!("/execucoes/{}", x.id)) { "Execução #" (x.id) } " " (pilula_status(Some(&x.status))) " " span class="mudo" style="display:block" { "duração " (fmt_dur(x.duracao)) ", saída " (x.codigo_saida.map(|c| c.to_string()).unwrap_or_else(|| "-".into())) } }
                         }
                     }
-                    @if execs.is_empty() { tr { td colspan="5" data-r="" class="mudo" { "Sem execuções." } } }
                 }
             }
         }
@@ -1045,9 +929,14 @@ async fn execucao_pagina(State(st): S, p: Painel, Path(id): Path<i64>) -> Respon
     let n_erros = linhas.iter().filter(|l| linha_com_erro(l)).count();
     let corpo = html! {
         a class="voltar" href=(format!("/fluxos/{}", url_seg(&x.fluxo))) { "← " (x.fluxo_nome) }
+        div class="cab-op" {
+            div {
+                p class="migalha" { a href="/" { "Operação" } " · " a href=(format!("/fluxos/{}", url_seg(&x.fluxo))) { (x.fluxo_nome) } @if p.info.demo { span class="fic" { "Cenário simulado" } } }
+                h1 { "Execução #" (x.id) }
+            }
+            div class="pilulas" { (pilula_status(Some(&x.status))) }
+        }
         div class="painel" {
-            div class="cab" style="margin-bottom:0" { h1 { "Execução #" (x.id) } }
-            div class="pilulas" style="margin-top:10px" { (pilula_status(Some(&x.status))) }
             dl class="ficha" {
                 dt { "Fluxo" } dd { a href=(format!("/fluxos/{}", url_seg(&x.fluxo))) { (x.fluxo_nome) } }
                 dt { "Início" } dd { (quando(x.inicio, agora)) " " span class="mudo" { "(" (tempo::exato(x.inicio)) ")" } }
@@ -1191,12 +1080,11 @@ async fn comandos_pagina(State(st): S, p: Painel) -> Response {
 // ---------- incidentes ----------
 
 fn pilula_incidente(estado: &str) -> Markup {
-    let (classe, ic, rotulo) = match estado {
-        "aberto" => ("p-falha", "falha", "Aberto"),
-        "recuperado" => ("p-sucesso", "sucesso", "Recuperado"),
-        _ => ("p-pausado", "pausado", "Encerrado à mão"),
-    };
-    html! { span class=(format!("pilula {classe}")) { (icone(ic)) (rotulo) } }
+    match estado {
+        "aberto" => selo_estado("falha", "falha", "Aberto"),
+        "recuperado" => selo_estado("sucesso", "sucesso", "Recuperado"),
+        _ => selo_estado("pausado", "pausado", "Encerrado à mão"),
+    }
 }
 
 fn rotulo_tipo(t: &str) -> &'static str {
@@ -1241,8 +1129,12 @@ async fn incidentes_pagina(State(st): S, p: Painel) -> Response {
     let (abertos, outros) = tenta!(conciliacao::listar(&cli, p.org()).await);
     let esperando = tenta!(conciliacao::aguardando(&cli, p.org(), agora).await);
     let corpo = html! {
-        div class="cab" { h1 { "Incidentes" } p { "Lotes que não chegaram inteiros dentro da janela e automações atrasadas. Fecham sozinhos quando tudo é confirmado." } }
-        h2 { "Abertos" }
+        div class="cab" {
+            span class="migalha" { (p.info.org_nome) @if p.info.demo { span class="fic" { "Cenário simulado" } } }
+            h1 { @if abertos.is_empty() { "Nenhum incidente aberto" } @else { (plural(abertos.len(), "incidente aberto", "incidentes abertos")) } }
+            p { "Lotes que não chegaram inteiros dentro da janela, execuções que falharam e automações atrasadas. Fecham sozinhos quando tudo é confirmado." }
+        }
+        h2 style="margin-top:0" { "Abertos" }
         (tabela_incidentes(&abertos, agora, "Nenhum incidente aberto."))
         @if !esperando.is_empty() {
             h2 { "Aguardando confirmação" }
@@ -1276,47 +1168,82 @@ async fn incidente_pagina(State(st): S, p: Painel, Path(id): Path<i64>) -> Respo
     };
     let i = &d.inc;
     let pode_encerrar = i.estado == "aberto" && p.info.papel >= Papel::Operador;
+    let titulo = if i.lote.is_some() {
+        format!("{} de {} itens sem confirmação", d.faltam, i.esperado)
+    } else {
+        format!("{} em {}", rotulo_tipo(&i.tipo), i.fluxo)
+    };
+    // Confirmações tardias em sequência viram uma linha só (o lote pode ter centenas).
+    let mut tempo_ev: Vec<(DateTime<Utc>, String)> = Vec::new();
+    let mut corrida: Option<(DateTime<Utc>, DateTime<Utc>, usize)> = None;
+    let fechar = |c: &mut Option<(DateTime<Utc>, DateTime<Utc>, usize)>, v: &mut Vec<(DateTime<Utc>, String)>| {
+        if let Some((a, b, n)) = c.take() {
+            v.push((a, if n == 1 { "Confirmação tardia de 1 item".to_string() } else { format!("{n} confirmações tardias, até {}", tempo::curto(b)) }));
+        }
+    };
+    for (t, txt) in &d.linha_do_tempo {
+        if txt.starts_with("Confirmação tardia") {
+            corrida = Some(match corrida { Some((a, _, n)) => (a, *t, n + 1), None => (*t, *t, 1) });
+        } else {
+            fechar(&mut corrida, &mut tempo_ev);
+            tempo_ev.push((*t, txt.clone()));
+        }
+    }
+    fechar(&mut corrida, &mut tempo_ev);
+    let conf_n = i.confirmado.max(0) as usize;
+    let falta_n = d.faltam.max(0) as usize;
+    let pontos = (conf_n + falta_n).min(240);
+    let falta_pts = falta_n.min(pontos);
     let corpo = html! {
         a class="voltar" href="/incidentes" { "← Incidentes" }
-        div class="cab" {
-            h1 { "Incidente #" (i.id) " " (pilula_incidente(&i.estado)) }
-            p { (rotulo_tipo(&i.tipo)) ": " (i.fluxo) @if let Some(l) = &i.lote { " / lote " (l) } }
-        }
-        @if i.lote.is_some() {
-            div class="kpis" {
-                div class="kpi" { b { (i.esperado) } span { "esperado" } }
-                div class="kpi" { b { (i.confirmado) } span { "confirmado" } }
-                div class="kpi" { b { (d.faltam) } span { "faltando" } }
+        div class="cab-op" {
+            div {
+                p class="migalha" { a href="/incidentes" { "Incidentes" } " · #" (i.id) " · " a href=(format!("/fluxos/{}", url_seg(&i.fluxo))) { (i.fluxo) } @if p.info.demo { span class="fic" { "Cenário simulado" } } }
+                h1 { (titulo) }
+                p { (rotulo_tipo(&i.tipo)) @if let Some(l) = &i.lote { ": lote " (l) } ". Aberto " (quando(i.aberto_em, agora)) "." }
             }
+            (pilula_incidente(&i.estado))
         }
-        @if let Some(n) = &d.nota { p { b { "Nota do encerramento: " } (n) } }
-        @if i.lote.is_some() {
-            h2 { "Itens sem confirmação" }
-            div class="painel" {
-                @if d.faltantes.is_empty() { p class="mudo" { "Nenhum: todos os itens foram confirmados." } }
-                @else {
-                    p class="mudo" { "Só os 8 primeiros caracteres do hash de cada item (a Tower nunca guarda o ID original)." }
-                    p { @for h in &d.faltantes { code { (h) } " " } }
-                    @if d.faltam > d.faltantes.len() as i64 { p class="mudo" { "e mais " (d.faltam - d.faltantes.len() as i64) } }
-                }
-            }
-        }
-        h2 { "Linha do tempo" }
-        div class="painel tab" {
-            table class="tabela" {
-                thead { tr { th { "Quando" } th { "O que aconteceu" } } }
-                tbody {
-                    @for (quando_ev, txt) in &d.linha_do_tempo {
-                        tr { td data-r="Quando" { (quando(*quando_ev, agora)) " " span class="mudo" { "(" (tempo::curto(*quando_ev)) ")" } } td data-r="O que aconteceu" { (txt) } }
+        div class="painel" {
+            h2 { "Linha do tempo" }
+            ol class="tempo" {
+                @for (n, (quando_ev, txt)) in tempo_ev.iter().enumerate() {
+                    li class=(if n + 1 == tempo_ev.len() && i.estado == "aberto" { "espera" } else { "feito" }) {
+                        i {} time datetime=(quando_ev.to_rfc3339()) { (tempo::curto(*quando_ev)) " · " (tempo::relativo(*quando_ev, agora)) }
+                        p { (txt) }
                     }
                 }
             }
         }
+        @if i.lote.is_some() {
+            div class="painel" {
+                h2 { "Só os " (d.faltam) " que faltam" }
+                p class="mudo" { "Os " (i.confirmado) " confirmados estão contados, não listados." }
+                div class="numeros" {
+                    div { b { (i.esperado) } span { "esperados" } }
+                    div { b { (i.confirmado) } span { "confirmados" } }
+                    div { b class="ruim" { (d.faltam) } span { "sem confirmação" } }
+                }
+                @if pontos > 0 {
+                    div class="matriz" role="img" aria-label=(format!("{conf_n} confirmados, {falta_n} sem confirmação")) {
+                        @for n in 0..pontos { i class=(if n >= pontos - falta_pts { "v" } else { "" }) {} }
+                    }
+                    ul class="legenda" { li { i style="background:var(--ink);border-radius:50%" {} "Confirmado (" (i.confirmado) ")" } li { i style="border:2.5px dashed var(--bad);border-radius:50%" {} "Sem confirmação (" (d.faltam) ")" } }
+                }
+                @if d.faltantes.is_empty() { p class="mudo" style="margin-top:14px" { "Nenhum: todos os itens foram confirmados." } }
+                @else {
+                    p class="mudo" style="margin:14px 0 8px" { "Só os 8 primeiros caracteres do hash de cada item (a Tower nunca guarda o ID original)." }
+                    div class="chips" { @for h in &d.faltantes { code class="chip" { (h) } } }
+                    @if d.faltam > d.faltantes.len() as i64 { p class="mudo" style="margin-top:8px" { "e mais " (d.faltam - d.faltantes.len() as i64) } }
+                }
+            }
+        }
+        @if let Some(n) = &d.nota { div class="aviso" { b { "Nota do encerramento: " } (n) } }
         @if pode_encerrar {
-            h2 { "Encerrar à mão" }
             form class="painel" method="post" action=(format!("/incidentes/{}/encerrar", i.id)) {
-                label for="nota" { "Nota (obrigatória): por que está encerrando" }
-                input id="nota" name="nota" type="text" maxlength="500" required;
+                h2 { "Encerrar à mão" }
+                p { label for="nota" { "Nota (obrigatória): por que está encerrando" } }
+                p { input id="nota" name="nota" type="text" maxlength="500" required; }
                 button type="submit" { "Encerrar incidente" }
             }
         }
@@ -1837,13 +1764,6 @@ async fn api_verificar(State(st): S) -> Response {
 #[cfg(test)]
 mod testes {
     use super::*;
-
-    #[test]
-    fn frase_do_topo() {
-        assert_eq!(frase_resumo(0, 0, 0), "Tudo em dia");
-        assert_eq!(frase_resumo(2, 1, 0), "2 falhas nas últimas 24 h, 1 atrasado");
-        assert_eq!(frase_resumo(1, 3, 1), "1 falha nas últimas 24 h, 3 atrasados, 1 rodando além do normal");
-    }
 
     #[test]
     fn destaca_erros_do_log() {

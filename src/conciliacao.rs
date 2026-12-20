@@ -317,6 +317,15 @@ pub async fn listar(cli: &Client, org: Org) -> Res<(Vec<IncidenteLinha>, Vec<Inc
     Ok((abertos.iter().map(linha).collect(), outros.iter().map(linha).collect()))
 }
 
+/// Só os incidentes abertos (uma consulta), para a fila da operação.
+pub async fn abertos(cli: &Client, org: Org) -> Res<Vec<IncidenteLinha>> {
+    let r = cli
+        .query(&format!("SELECT {COLUNAS} FROM incidentes WHERE org_id = $1 AND estado = 'aberto' ORDER BY aberto_em DESC, id DESC"), &[&org.0])
+        .await
+        .map_err(e)?;
+    Ok(r.iter().map(linha).collect())
+}
+
 pub async fn contar_abertos(cli: &Client, org: Org) -> Res<i64> {
     Ok(cli.query_one("SELECT count(*) FROM incidentes WHERE org_id = $1 AND estado = 'aberto'", &[&org.0]).await.map_err(e)?.get(0))
 }
