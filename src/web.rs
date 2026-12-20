@@ -1102,6 +1102,7 @@ fn rotulo_tipo(t: &str) -> &'static str {
     match t {
         "resultado_parcial" => "Resultado parcial",
         "atrasado" => "Atrasado",
+        "canario" => "Sucesso sem resultado",
         _ => "Execução falhou",
     }
 }

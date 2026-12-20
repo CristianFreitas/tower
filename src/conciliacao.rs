@@ -435,12 +435,14 @@ pub async fn detalhe(cli: &Client, org: Org, id: i64) -> Res<Option<Detalhe>> {
         format!("Incidente aberto: {} de {} sem confirmação", inc.esperado - conf_gravado.min(inc.esperado), inc.esperado)
     } else if inc.tipo == "falhou" {
         "Incidente aberto: a execução falhou".to_string()
+    } else if inc.tipo == "canario" {
+        "Incidente aberto: sucesso sem o resultado esperado".to_string()
     } else {
         "Incidente aberto: automação atrasada".to_string()
     };
     tempo.push((inc.aberto_em, resumo));
     if let Some(rec) = inc.recuperado_em {
-        tempo.push((rec, if inc.lote.is_some() { "Recuperado: todos os itens confirmados".into() } else { "Recuperado: a automação voltou a rodar".into() }));
+        tempo.push((rec, if inc.lote.is_some() { "Recuperado: todos os itens confirmados".into() } else if inc.tipo == "canario" { "Recuperado: um sucesso voltou a ter o resultado esperado".into() } else { "Recuperado: a automação voltou a rodar".into() }));
     }
     if let Some(enc) = encerrado_em {
         tempo.push((enc, "Encerrado manualmente".into()));

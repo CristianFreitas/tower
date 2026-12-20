@@ -71,6 +71,8 @@ pub fn montar_email(a: &Aviso) -> (String, String) {
         (Evento::Recuperado, "atrasado") => (format!("Tower: {alvo} voltou a rodar"), "A automação voltou a rodar.".to_string()),
         (Evento::Aberto, "falhou") => (format!("Tower: {alvo} falhou"), "A última execução da automação terminou com falha.".to_string()),
         (Evento::Recuperado, "falhou") => (format!("Tower: {alvo} voltou a funcionar"), "A execução seguinte terminou com sucesso.".to_string()),
+        (Evento::Aberto, "canario") => (format!("Tower: {alvo} terminou sem o resultado esperado"), "A execução terminou com sucesso, mas o log final não tem o resultado que o fluxo declarou (canário).".to_string()),
+        (Evento::Recuperado, "canario") => (format!("Tower: {alvo} voltou a mostrar o resultado"), "Uma execução com sucesso voltou a ter o resultado esperado no log.".to_string()),
         (Evento::Aberto, _) => (
             format!("Tower: {} de {} sem confirmação em {alvo}", a.esperado - a.confirmado, a.esperado),
             format!("A janela venceu com {} de {} confirmados.", a.confirmado, a.esperado),
@@ -155,6 +157,9 @@ pub struct Resultado {
     /// Incidentes de falha abertos / recuperados nesta passada.
     pub falhas_abertas: usize,
     pub falhas_recuperadas: usize,
+    /// Incidentes de canário (sucesso sem o resultado esperado) abertos / recuperados nesta passada.
+    pub canarios_abertos: usize,
+    pub canarios_recuperados: usize,
 }
 
 pub const TIPO_ATRASADO: &str = "atrasado";
@@ -180,6 +185,8 @@ pub async fn verificar(cli: &mut Client, agora: DateTime<Utc>, retencao_dias: i6
         total.lotes_recuperados += r.lotes_recuperados;
         total.falhas_abertas += r.falhas_abertas;
         total.falhas_recuperadas += r.falhas_recuperadas;
+        total.canarios_abertos += r.canarios_abertos;
+        total.canarios_recuperados += r.canarios_recuperados;
     }
     Ok(total)
 }
@@ -229,6 +236,7 @@ pub async fn verificar_org(cli: &mut Client, org: Org, agora: DateTime<Utc>, ret
         .map_err(e)?;
     tx.commit().await.map_err(e)?;
     let (falhas_abertas, falhas_recuperadas) = avaliar_falhas(cli, org, agora).await?;
+    let (canarios_abertos, canarios_recuperados) = crate::canario::avaliar(cli, org, agora).await?;
     let lotes = conciliacao::avaliar(cli, org, None, agora).await?;
     conciliacao::notificar_pendentes(cli, org, notif, agora).await?;
     let comandos_expirados = dados::expirar_comandos(cli, org, None).await?;
@@ -243,6 +251,8 @@ pub async fn verificar_org(cli: &mut Client, org: Org, agora: DateTime<Utc>, ret
         lotes_recuperados: lotes.recuperados,
         falhas_abertas,
         falhas_recuperadas,
+        canarios_abertos,
+        canarios_recuperados,
     })
 }
 

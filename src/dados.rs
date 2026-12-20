@@ -56,6 +56,9 @@ pub struct FluxoIn {
     pub comando: String,
     #[serde(default)]
     pub log_glob: String,
+    /// Canário de resultado: regex que o log final de uma execução de sucesso precisa ter (até 200 caracteres).
+    #[serde(default)]
+    pub canario: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -131,6 +134,9 @@ pub fn validar(p: &Ingest, agora: DateTime<Utc>) -> Result<(), String> {
         }
         if limpa(&f.nome).chars().count() > MAX_TEXTO {
             return Err(format!("nome do fluxo {slug} passa de {MAX_TEXTO} caracteres"));
+        }
+        if let Some(c) = &f.canario {
+            crate::canario::validar(&limpa(c)).map_err(|m| format!("canário do fluxo {slug}: {m}"))?;
         }
     }
     for x in &p.execucoes {
@@ -234,6 +240,15 @@ pub async fn ingerir(cli: &mut Client, org: Org, p: &Ingest) -> Result<Resultado
                comando=EXCLUDED.comando, log_glob=EXCLUDED.log_glob,
                descricao=COALESCE(NULLIF(EXCLUDED.descricao, ''), fluxos.descricao), atualizado_em=now()",
             &[&col(|f| &f.slug), &col(|f| &f.nome), &col(|f| &f.projeto), &col(|f| &f.agenda), &col(|f| &f.comando), &col(|f| &f.log_glob), &desc, &org.0],
+        )
+        .await
+        .map_err(b)?;
+        // O canário é sempre o que o agente declara: fluxo sem o campo volta a não ter canário.
+        let slugs = col(|f| &f.slug);
+        let canarios: Vec<Option<String>> = fluxos.iter().map(|f| crate::canario::normalizar(f.canario.as_deref())).collect();
+        tx.execute(
+            "UPDATE fluxos SET canario = t.c FROM UNNEST($1::text[], $2::text[]) AS t(slug, c) WHERE fluxos.org_id = $3 AND fluxos.slug = t.slug AND fluxos.canario IS DISTINCT FROM t.c",
+            &[&slugs, &canarios, &org.0],
         )
         .await
         .map_err(b)?;
