@@ -71,6 +71,7 @@ token = "segredo"
 slug = "diario"
 nome = "Diario"
 descricao = "Faz o diario do dia."
+canario = "  enviados: [1-9]  "
 projeto = "p"
 agenda = "0 9 * * *"
 comando = "touch {marca}"
@@ -133,6 +134,8 @@ fn sincroniza_envia_bearer_executa_e_confirma() {
     assert_eq!(j["fluxos"].as_array().unwrap().len(), 2);
     assert_eq!(j["fluxos"][0]["descricao"], "Faz o diario do dia.");
     assert!(j["fluxos"][1].get("descricao").is_none(), "sem descricao no toml, nao envia o campo");
+    assert_eq!(j["fluxos"][0]["canario"], "enviados: [1-9]", "canario vai sem espacos nas pontas");
+    assert!(j["fluxos"][1].get("canario").is_none(), "sem canario no toml, nao envia o campo");
     assert!(j["execucoes"].as_array().unwrap().len() >= 4);
     let conf = rs.iter().find(|r| r.caminho == "/api/agente/comandos/12/confirmar").unwrap();
     assert_eq!(conf.auth.as_deref(), Some("Bearer segredo"));

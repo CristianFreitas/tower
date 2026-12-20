@@ -43,6 +43,7 @@ pub fn cfg_para(dir: &Path, slug: &str, glob: &str, tipo: Tipo) -> Config {
             tipo,
             limite_horas: None,
             descricao: None,
+            canario: None,
         }],
     }
 }
