@@ -16,6 +16,7 @@ Painel web das rotinas com IA: Rust (axum + maud) em uma função do Vercel, Pos
 | `RESEND_API_KEY`, `TOWER_ALERTA_DE` | Opcionais. Com os dois, a Tower manda e-mail (API HTTP do Resend) ao abrir e ao recuperar um incidente; sem eles, só registra no log. |
 | `TOWER_ALERTA_PARA` | Opcional. Destino padrão dos e-mails; cada organização pode ter o seu em `organizacoes.alerta_email` (vence o padrão). |
 | `TOWER_URL_BASE` | Opcional. Base dos links do e-mail (ex.: `https://torre-fluxos.vercel.app`); sem ela usa `VERCEL_PROJECT_PRODUCTION_URL`. |
+| `TOWER_CHAVE_COFRE` | Opcional. 32 bytes em base64 (`openssl rand -base64 32`): chave mestra do cofre de credenciais (AES-256-GCM). Sem ela o cofre fica desligado e nada é salvo nem usado; perder a chave inutiliza os segredos guardados. |
 | `TOWER_RETENCAO_DIAS` | Opcional. Execuções mais velhas que isso são apagadas pela rota agendada (padrão 90). |
 
 As quatro primeiras são obrigatórias: sem alguma delas o painel responde 500 e nunca abre sem senha.
@@ -49,6 +50,14 @@ Dados pertencem a uma organização (`org_id` em fluxos, execuções, comandos e
 ```sh
 DATABASE_URL=... cargo run --bin torre-admin -- criar-org <slug> <nome> <email-dono>   # imprime a senha inicial
 ```
+
+## Cofre, ferramentas GitHub e MCP
+
+`/conexoes` (operador vê, dono gerencia) guarda credenciais cifradas; o segredo nunca volta para tela, log, auditoria ou API.
+O assistente `/conexoes/nova/github` guarda um token fine-grained, define repositórios e agentes permitidos e testa a conexão.
+As ferramentas GitHub (`src/ferramentas/github.rs`) só fazem `GET`, no host `api.github.com`, em caminhos de uma lista fechada, e
+cada chamada grava uma linha em `chamadas_ferramenta` (trilha em `/conexoes/{id}`). Token recusado (401) marca a credencial como
+falhando. Como conectar um assistente ao servidor MCP da Tower: `docs/MCP.md`.
 
 ## Segurança
 

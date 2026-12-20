@@ -77,7 +77,9 @@ fn garantir_base_sync(url: &str) {
 pub async fn banco_novo(url: &str) -> String {
     let (c, con) = tokio_postgres::connect(url, tokio_postgres::NoTls).await.expect("conexão de teste");
     tokio::spawn(con);
-    let nome = format!("t_{}_{}", std::process::id(), chrono::Utc::now().timestamp_micros());
+    // Contador: dois testes no mesmo microssegundo não podem criar o mesmo nome.
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nome = format!("t_{}_{}_{}", std::process::id(), chrono::Utc::now().timestamp_micros(), SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
     c.batch_execute(&format!("CREATE DATABASE {nome}")).await.expect("criar banco");
     let (base, resto) = url.rsplit_once('/').expect("url com banco");
     let params = resto.split_once('?').map(|(_, q)| format!("?{q}")).unwrap_or_default();
