@@ -258,6 +258,8 @@ async fn orcamento(cli: &Client, org: Org, c: &Contexto) -> Result<Saida, Falha>
     }
     let (mut estourou, mut atencao) = (0, 0);
     let mut s = Saida::ok(String::new());
+    // Com menos de 3 dias de mês a projeção linear oscila demais: só o estouro real vale como achado.
+    let dias_do_mes = (c.agora - inicio_mes(c.agora)).num_seconds() as f64 / 86400.0;
     for u in &usos {
         let mut partes = Vec::new();
         if let Some(t) = u.orc_usd {
@@ -266,7 +268,10 @@ async fn orcamento(cli: &Client, org: Org, c: &Contexto) -> Result<Saida, Falha>
         if let Some(t) = u.orc_min {
             partes.push((u.nivel_min(), texto_dimensao("tempo de execução", horas(u.min * 60.0), horas(u.min_proj * 60.0), horas(f64::from(t) * 60.0))));
         }
-        let pior = u.nivel();
+        let mut pior = u.nivel();
+        if pior == crate::orcamento::Nivel::Atencao && dias_do_mes < 3.0 {
+            pior = crate::orcamento::Nivel::Ok;
+        }
         match pior {
             crate::orcamento::Nivel::Estourou => estourou += 1,
             crate::orcamento::Nivel::Atencao => atencao += 1,

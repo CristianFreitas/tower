@@ -145,7 +145,7 @@ pub async fn execucao_pagina(State(st): S, p: Painel, Path(id): Path<i64>) -> Re
                 dt { "Fim" } dd { @if let Some(f) = x.fim { (quando(f, agora)) " " span class="mudo" { "(" (tempo::exato(f)) ")" } } @else { "-" } }
                 dt { "Duração" } dd { (fmt_dur(x.duracao)) }
                 dt { "Código de saída" } dd { (x.codigo_saida.map(|c| c.to_string()).unwrap_or_else(|| "-".into())) }
-                @if !x.arquivo.is_empty() { dt { "Arquivo" } dd { code { (x.arquivo) } } }
+                @if !x.arquivo.is_empty() { dt { "Arquivo" } dd { code { (crate::redigir::redigir(&x.arquivo)) } } }
                 dt { "Chave" } dd { code { (x.chave) } }
             }
             (barra_duracao(x.duracao, n30.mediana, n30.p90))

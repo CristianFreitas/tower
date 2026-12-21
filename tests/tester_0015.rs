@@ -348,7 +348,7 @@ async fn canario_do_agente_local_chega_ao_banco_e_a_tela() {
 }
 
 #[tokio::test]
-#[ignore = "defeito (nota): um canario invalido no agente.toml faz o painel recusar o lote inteiro (todos os fluxos e execucoes do agente deixam de sincronizar)"]
+#[ignore = "aceito: o painel recusa canário inválido de propósito; o agente local (agente/src/config.rs canario_valido) descarta só esse canário e envia o resto. Antes: faz o painel recusar o lote inteiro (todos os fluxos e execucoes do agente deixam de sincronizar)"]
 async fn canario_invalido_em_um_fluxo_nao_derruba_os_outros_do_mesmo_lote() {
     let Some(u) = url() else { return };
     let org = nova(&u).await;
@@ -491,7 +491,6 @@ async fn orcamento_entradas_hostis_origem_papel_outra_org_e_auditoria() {
 
 /// "0,001" passa em `ler_usd` (> 0) mas arredonda para 0,00 e vira orçamento zero gravado.
 #[tokio::test]
-#[ignore = "defeito: orcamento::ler_usd aceita 0,001 e grava 0,00 (arredonda depois de validar > 0); orçamento zero é tratado como 'sem orçamento' sem o usuário saber"]
 async fn orcamento_valor_que_arredonda_para_zero_deve_ser_recusado() {
     let Some(u) = url() else { return };
     let a = nova(&u).await;
@@ -561,7 +560,6 @@ async fn finops_orcamento_primeiro_dia_do_mes_e_instante_zero_sem_panico_e_sem_n
 }
 
 #[tokio::test]
-#[ignore = "defeito (nota): projeção linear no começo do mês dá falso alerta 'media' (US$ 0,50 em 10 min projeta US$ 2.232 contra teto de US$ 100)"]
 async fn finops_orcamento_nao_alerta_projecao_com_poucos_minutos_de_mes() {
     let Some(u) = url() else { return };
     let (org, mut cli, _) = finops_pronto(&u).await;
@@ -672,7 +670,6 @@ async fn orcamento_e_canario_testes_da_frente_a_falhariam_sem_a_checagem_de_org(
 }
 
 #[tokio::test]
-#[ignore = "defeito: redigir() não pega JWT solto (jwt=eyJ..., Cookie) e o raio-x mostra o log com ele"]
 async fn raiox_nao_vaza_jwt_no_log() {
     let Some(u) = url() else { return };
     let org = nova(&u).await;
@@ -687,7 +684,6 @@ async fn raiox_nao_vaza_jwt_no_log() {
 }
 
 #[tokio::test]
-#[ignore = "defeito (nota): o campo 'Arquivo' do raio-x mostra execucoes.arquivo sem redigir (token em query string do caminho aparece)"]
 async fn raiox_nao_vaza_token_no_caminho_do_arquivo() {
     let Some(u) = url() else { return };
     let org = nova(&u).await;

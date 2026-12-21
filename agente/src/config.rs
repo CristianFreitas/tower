@@ -50,6 +50,12 @@ impl Fluxo {
             eprintln!("fluxo {}: canario passa de {CANARIO_MAX} caracteres e não foi enviado", self.slug);
             return None;
         }
+        // Mesmos limites do painel: uma regex ruim no agent.toml não pode derrubar a sincronização dos outros fluxos.
+        let ok = regex::RegexBuilder::new(c).size_limit(256 * 1024).dfa_size_limit(256 * 1024).nest_limit(40).build();
+        if let Err(err) = ok {
+            eprintln!("fluxo {}: canario inválido e não foi enviado ({})", self.slug, err.to_string().lines().last().unwrap_or("regex inválida").trim());
+            return None;
+        }
         Some(c.to_string())
     }
 
@@ -93,6 +99,12 @@ mod testes_canario {
             limite_horas: None,
             canario: c.map(str::to_string),
         }
+    }
+
+    #[test]
+    fn canario_invalido_nao_vai_e_valido_vai() {
+        assert_eq!(com(Some("(abc")).canario_valido(), None);
+        assert_eq!(com(Some(r"ok \\d+")).canario_valido().as_deref(), Some(r"ok \\d+"));
     }
 
     #[test]

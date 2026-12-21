@@ -72,7 +72,11 @@ pub fn ler_usd(t: &str) -> Result<Option<f64>, String> {
     if v > MAX_USD {
         return Err("O orçamento em US$ passa do máximo aceito (10 milhões).".into());
     }
-    Ok(Some((v * 100.0).round() / 100.0))
+    let v = (v * 100.0).round() / 100.0;
+    if v <= 0.0 {
+        return Err("O orçamento em US$ precisa ser de pelo menos 0,01 (deixe vazio para tirar o teto).".into());
+    }
+    Ok(Some(v))
 }
 
 /// Minutos por mês do formulário: vazio remove o teto; inteiro positivo até `MAX_MIN`.
