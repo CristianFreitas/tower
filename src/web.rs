@@ -1630,6 +1630,10 @@ async fn api_ingest(State(st): S, org: Org, corpo: Result<Bytes, BytesRejection>
         Ok(p) => p,
         Err(e) => return json_erro(StatusCode::BAD_REQUEST, &format!("JSON inválido: {e}")),
     };
+    // `tower-teste` é do botão de evento de teste: um job real com esse nome sumiria dos alertas.
+    if ing.fluxos.iter().any(|f| f.slug.trim() == dados::FLUXO_TESTE) || ing.execucoes.iter().any(|x| x.fluxo.trim() == dados::FLUXO_TESTE) {
+        return json_erro(StatusCode::BAD_REQUEST, &format!("o slug {} é reservado para o evento de teste da Tower; use outro nome", dados::FLUXO_TESTE));
+    }
     let mut cli = match st.db.client().await {
         Ok(c) => c,
         Err(m) => return json_erro_interno(&m),

@@ -39,7 +39,7 @@ const SEMENTE: &str = include_str!("demo_semente.sql");
 /// Semeia (ou refaz, se a última execução tiver mais de 2 dias) a organização `demo`. Idempotente.
 pub async fn semear(cli: &tokio_postgres::Client) -> Result<(), String> {
     cli.batch_execute(SEMENTE).await.map_err(|e| format!("semente da demo falhou: {}", crate::db::cadeia(&e)))?;
-    cli.execute("UPDATE organizacoes SET demo_semeada_em = now() WHERE slug = 'demo' AND demo_semeada_em IS NULL", &[])
+    cli.execute("UPDATE organizacoes SET demo_semeada_em = now() WHERE slug = 'demo' AND demo AND demo_semeada_em IS NULL", &[])
         .await
         .map_err(|e| crate::db::cadeia(&e))?;
     Ok(())

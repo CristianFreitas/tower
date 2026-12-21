@@ -82,7 +82,7 @@ async fn outros_falhos(cli: &Client, org: Org, c: &Contexto) -> Result<Vec<Strin
     Ok(cli
         .query(
             "SELECT DISTINCT x.fluxo FROM execucoes x JOIN fluxos f ON f.org_id = x.org_id AND f.slug = x.fluxo
-             WHERE x.org_id = $1 AND x.fluxo <> $2 AND COALESCE(NULLIF(f.projeto, ''), f.slug) = $3 AND x.status = 'falha' AND x.inicio BETWEEN $4 AND $5
+             WHERE x.org_id = $1 AND x.fluxo <> 'tower-teste' AND x.fluxo <> $2 AND COALESCE(NULLIF(f.projeto, ''), f.slug) = $3 AND x.status = 'falha' AND x.inicio BETWEEN $4 AND $5
              ORDER BY 1 LIMIT 10",
             &[&org.0, &c.fluxo, &c.projeto, &(c.evento_em - j), &(c.evento_em + j)],
         )

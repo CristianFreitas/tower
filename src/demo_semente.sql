@@ -2,10 +2,14 @@
 -- Roda por demo::semear no arranque quando TOWER_DEMO=1; idempotente: só cria se não existir e refaz se a última execução tiver mais de 2 dias.
 -- Os horários são relativos a now(); a verificação agendada e os agentes pulam organizações demo.
 DO $demo$
-DECLARE v_org bigint;
+DECLARE v_org bigint; v_eh_demo boolean;
 BEGIN
   PERFORM pg_advisory_xact_lock(7002);
-  SELECT id INTO v_org FROM organizacoes WHERE slug = 'demo';
+  SELECT id, demo INTO v_org, v_eh_demo FROM organizacoes WHERE slug = 'demo';
+  -- Uma organização real com o slug `demo` nunca é tocada: sem demonstração nesse banco.
+  IF v_org IS NOT NULL AND NOT v_eh_demo THEN
+    RETURN;
+  END IF;
   IF v_org IS NOT NULL THEN
     -- já semeada: só refaz tudo (CASCADE) se a última execução tiver mais de 2 dias, para a demo não envelhecer
     IF (SELECT max(inicio) FROM execucoes WHERE org_id = v_org) > now() - interval '2 days' THEN

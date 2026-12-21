@@ -65,7 +65,7 @@ async fn duracoes(cli: &Client, org: Org, agora: DateTime<Utc>) -> Result<Vec<Du
                     count(*) FILTER (WHERE inicio < $2), COALESCE(percentile_cont(0.5) WITHIN GROUP (ORDER BY d) FILTER (WHERE inicio < $2), 0)::float8,
                     COALESCE(percentile_cont(0.9) WITHIN GROUP (ORDER BY d) FILTER (WHERE inicio < $2), 0)::float8
              FROM (SELECT fluxo, inicio, extract(epoch FROM fim - inicio)::float8 AS d FROM execucoes
-                   WHERE org_id = $1 AND fim IS NOT NULL AND status IN ('sucesso','falha') AND inicio >= $3 AND inicio <= $4) x
+                   WHERE org_id = $1 AND fluxo <> 'tower-teste' AND fim IS NOT NULL AND status IN ('sucesso','falha') AND inicio >= $3 AND inicio <= $4) x
              GROUP BY fluxo ORDER BY fluxo",
             &[&org.0, &corte, &(agora - Duration::days(37)), &agora],
         )
@@ -122,7 +122,7 @@ async fn duracao(cli: &Client, org: Org, c: &Contexto) -> Result<Saida, Falha> {
 async fn rodando(cli: &Client, org: Org, c: &Contexto, parada: bool) -> Result<Saida, Falha> {
     let durs = duracoes(cli, org, c.agora).await?;
     let rs = cli
-        .query("SELECT fluxo, inicio FROM execucoes WHERE org_id = $1 AND status = 'rodando' AND inicio <= $2 ORDER BY inicio", &[&org.0, &c.agora])
+        .query("SELECT fluxo, inicio FROM execucoes WHERE org_id = $1 AND fluxo <> 'tower-teste' AND status = 'rodando' AND inicio <= $2 ORDER BY inicio", &[&org.0, &c.agora])
         .await
         .map_err(|x| banco(e(x)))?;
     let mut s = Saida::ok(String::new());
