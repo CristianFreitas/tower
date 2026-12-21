@@ -221,7 +221,8 @@ async fn comparacao(cli: &Client, org: Org, c: &Contexto) -> Result<Saida, Falha
     let (atual, _) = tempo_total(cli, org, ini, c.agora + Duration::seconds(1)).await?;
     let (antes, na) = tempo_total(cli, org, ant, (ant + corrido).min(ini)).await?;
     let mut s;
-    if na == 0 || antes <= 0.0 {
+    // Com menos de 10 execuções no mesmo período do mês anterior o percentual não diz nada (ex.: Tower recém-ligada).
+    if na < 10 || antes <= 0.0 {
         s = Saida::ok("sem base de comparação no mês anterior".into());
         s.achados.push(NovoAchado {
             gravidade: "info",

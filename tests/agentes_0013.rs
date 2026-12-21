@@ -327,7 +327,10 @@ async fn finops_soma_projeta_le_custo_de_ia_e_compara_com_o_mes_anterior() {
         execs.push(e);
     }
     execs.push(ex("f-b", "b0", mes + Duration::seconds(20), 1800, "sucesso"));
-    execs.push(ex("f-a", "ant0", ant + Duration::seconds(10), 1200, "sucesso"));
+    // base do mês anterior: 10 execuções (mínimo para comparar) somando os mesmos 20 min
+    for i in 0..10 {
+        execs.push(ex("f-a", &format!("ant{i}"), ant + Duration::seconds(10 + i), 120, "sucesso"));
+    }
     ingerir(&mut cli, org, serde_json::json!({"fluxos": [fl("f-a", "pa", "0 9 * * *"), fl("f-b", "pb", "0 9 * * *")], "execucoes": execs})).await;
     // a outra org tem tempo no mês, mas nenhum custo informado e nenhum mês anterior
     ingerir(&mut cli, sem, serde_json::json!({"fluxos": [fl("so-um", "ps", "0 9 * * *")], "execucoes": [ex("so-um", "s0", mes + Duration::seconds(10), 600, "sucesso")]})).await;

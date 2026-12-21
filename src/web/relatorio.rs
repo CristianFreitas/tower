@@ -171,10 +171,10 @@ pub fn texto(r: &Relatorio) -> String {
         t.push_str(&format!("- {} (gravidade {}): {}\n", nome_agente(&a.agente), grav(&a.gravidade), a.titulo));
     }
     if !r.vencidos.is_empty() {
-        t.push_str(&format!("- {} vencido(s) agora: {}.\n", r.vencidos.len(), r.vencidos.join(", ")));
+        t.push_str(&format!("- {} agora: {}.\n", plural(r.vencidos.len(), "fluxo vencido", "fluxos vencidos"), r.vencidos.join(", ")));
     }
     if r.redigidos > 0 {
-        t.push_str(&format!("\nPrivacidade\n- {} de log foram redigidos antes de chegar à Tower; nenhum segredo aparece neste texto.\n", plural(r.redigidos as usize, "trecho", "trechos")));
+        t.push_str(&format!("\nPrivacidade\n- {} antes de chegar à Tower; nenhum segredo aparece neste texto.\n", plural(r.redigidos as usize, "trecho de log foi redigido", "trechos de log foram redigidos")));
     }
     t.push_str("\nNúmeros medidos pela Tower; nada foi estimado.\n");
     t
@@ -321,7 +321,7 @@ pub(super) async fn relatorio_pagina(State(st): S, p: Painel, Query(q): Query<Co
         @if rel.redigidos > 0 {
             section class="painel" aria-labelledby="h-rel-3" {
                 h2 id="h-rel-3" { "O que a Tower tirou" }
-                p { (plural(rel.redigidos as usize, "trecho", "trechos")) " de log foram redigidos antes de chegar à Tower. Os valores removidos não aparecem aqui nem no texto para copiar." }
+                p { (plural(rel.redigidos as usize, "trecho de log foi redigido", "trechos de log foram redigidos")) " antes de chegar à Tower. Os valores removidos não aparecem aqui nem no texto para copiar." }
             }
         }
         section class="painel" aria-labelledby="h-rel-4" {
