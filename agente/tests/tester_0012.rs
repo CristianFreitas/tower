@@ -30,7 +30,7 @@ fn commit(d: &Path, msg: &str, data: Option<&str>) {
 }
 
 fn fluxo(comando: &str, log_glob: &str, projeto: &str) -> Fluxo {
-    Fluxo { slug: "f".into(), nome: "F".into(), descricao: None, projeto: projeto.into(), agenda: "* * * * *".into(), comando: comando.into(), log_glob: log_glob.into(), tipo: Tipo::Marcadores, limite_horas: None }
+    Fluxo { slug: "f".into(), nome: "F".into(), descricao: None, projeto: projeto.into(), agenda: "* * * * *".into(), comando: comando.into(), log_glob: log_glob.into(), tipo: Tipo::Marcadores, limite_horas: None, canario: None }
 }
 
 #[test]

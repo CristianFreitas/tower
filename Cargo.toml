@@ -33,6 +33,7 @@ rand_core = { version = "0.6", features = ["getrandom"] }
 ureq = { version = "2", default-features = false, features = ["json", "tls"] }
 aes-gcm = "0.10"
 base64 = "0.22"
+regex = "1"
 
 [[bin]]
 name = "painel"

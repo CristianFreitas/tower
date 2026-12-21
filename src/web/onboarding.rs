@@ -147,6 +147,7 @@ pub(super) async fn evento_teste(State(st): S, p: Painel) -> Response {
             agenda: String::new(),
             comando: String::new(),
             log_glob: String::new(),
+            canario: None,
         }],
         execucoes: vec![],
         batimentos: vec![dados::BatimentoIn { fluxo: dados::FLUXO_TESTE.into(), visto_em: agora }],

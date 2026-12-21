@@ -418,6 +418,7 @@ pub(super) async fn agente_pagina(State(st): S, p: Painel, Path(slug): Path<Stri
     let ocioso = ligado && completo.is_none();
     let vivo = completo.is_some_and(|x| x.estado == "executando");
     let achados = tenta!(ag::achados_abertos(&cli, p.org(), Some(a.slug)).await);
+    let usos_orc = if a.slug == "finops" { tenta!(crate::orcamento::uso_do_mes(&cli, p.org(), agora).await) } else { Vec::new() };
     let nonce = novo_nonce();
     let corpo = html! {
         (cab(sub))
@@ -438,6 +439,7 @@ pub(super) async fn agente_pagina(State(st): S, p: Painel, Path(slug): Path<Stri
             }
         }
         @if let Some(x) = completo { (bloco_vivo(x, agora, pode, dono, &slug)) }
+        @if a.slug == "finops" { (super::fluxo_painel::secao_finops(&usos_orc)) }
         (lista_achados(&achados, agora, "Achados abertos"))
         (controle)
         @if vivo { (script_vivo(&nonce)) }

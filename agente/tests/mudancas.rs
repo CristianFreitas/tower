@@ -30,7 +30,7 @@ fn repo(nome: &str) -> PathBuf {
 }
 
 fn fluxo(comando: String, log_glob: String) -> Fluxo {
-    Fluxo { slug: "f".into(), nome: "F".into(), descricao: None, projeto: "proj".into(), agenda: "* * * * *".into(), comando, log_glob, tipo: Tipo::Marcadores, limite_horas: None }
+    Fluxo { slug: "f".into(), nome: "F".into(), descricao: None, projeto: "proj".into(), agenda: "* * * * *".into(), comando, log_glob, tipo: Tipo::Marcadores, limite_horas: None, canario: None }
 }
 
 #[test]

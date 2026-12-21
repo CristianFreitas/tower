@@ -166,7 +166,20 @@ fn passo_prosa(s: &str) -> String {
     trocar(s, t)
 }
 
+/// JWT solto (`eyJ<cabeçalho>.<carga>.<assinatura>`), em cookie, query string ou texto.
+fn passo_jwt(s: &str) -> String {
+    let mut t = Vec::new();
+    for (i, _) in s.match_indices("eyJ") {
+        let fim = ate(s, i, |c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
+        let trecho = &s[i..fim];
+        if trecho.len() >= 20 && trecho.matches('.').count() >= 2 {
+            t.push((i, fim));
+        }
+    }
+    trocar(s, t)
+}
+
 /// Devolve o texto sem tokens, senhas e chaves óbvias.
 pub fn redigir(s: &str) -> String {
-    passo_tokens(&passo_prosa(&passo_chaves(&passo_bearer(&passo_url(s)))))
+    passo_jwt(&passo_tokens(&passo_prosa(&passo_chaves(&passo_bearer(&passo_url(s))))))
 }

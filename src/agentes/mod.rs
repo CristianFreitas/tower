@@ -432,7 +432,7 @@ pub async fn resolver_achados_vencidos(cli: &Client, org: Org, agora: DateTime<U
 /// Tudo o que uma execução precisa saber do incidente que a originou.
 pub(crate) struct Contexto {
     pub agente: String,
-    /// `resultado_parcial`, `falhou`, `atrasado` ou `diario`.
+    /// `resultado_parcial`, `falhou`, `canario`, `atrasado` ou `diario`.
     pub tipo: String,
     pub fluxo: String,
     pub projeto: String,
@@ -441,7 +441,7 @@ pub(crate) struct Contexto {
     pub janela_ate: DateTime<Utc>,
     pub esperado: i32,
     pub incidente: i64,
-    /// Falha: início da execução que falhou. Atraso: horário esperado da agenda. Parcial e diário: abertura.
+    /// Falha e canário: início da execução que falhou / que veio sem o resultado. Atraso: horário esperado da agenda. Parcial e diário: abertura.
     pub evento_em: DateTime<Utc>,
     pub execucao_falha: Option<i64>,
     pub agora: DateTime<Utc>,
@@ -484,6 +484,7 @@ pub fn plano(agente: &str, tipo: &str) -> &'static [PassoDef] {
     match (agente, tipo) {
         (RELIABILITY, "resultado_parcial") => &reliability::PASSOS,
         (RELIABILITY, "falhou") => &reliability::PASSOS_FALHA,
+        (RELIABILITY, "canario") => &reliability::PASSOS_CANARIO,
         (RELIABILITY, "atrasado") => &reliability::PASSOS_ATRASO,
         (DEVOPS, "diario") => &devops::PASSOS_DIARIO,
         (DEVOPS, _) => &devops::PASSOS,
@@ -510,6 +511,7 @@ fn objetivo(agente: &str, a: &Alvo) -> String {
             format!("Conferir se {itens} do lote {lote} de {} {} confirmados e reunir evidências do incidente #{}.", a.fluxo, if a.esperado == 1 { "foi" } else { "foram" }, a.incidente)
         }
         (RELIABILITY, "falhou") => format!("Entender por que {} falhou e reunir evidências do incidente #{}.", a.fluxo, a.incidente),
+        (RELIABILITY, "canario") => format!("Entender por que {} terminou com sucesso sem o resultado esperado e reunir evidências do incidente #{}.", a.fluxo, a.incidente),
         (RELIABILITY, _) => format!("Entender por que {} não rodou no horário e reunir evidências do incidente #{}.", a.fluxo, a.incidente),
         _ => format!("Verificar se uma mudança de código ou um deploy explica o incidente #{} de {}.", a.incidente, a.fluxo),
     }
@@ -557,7 +559,7 @@ pub async fn processar_org_com_teto(cli: &Client, org: Org, d: &Deps<'_>, agora:
         return Ok(0);
     }
     for agente in ligados.iter().filter(|a| POR_INCIDENTE.contains(a)) {
-        let tipos: &[&str] = if *agente == RELIABILITY { &["resultado_parcial", "falhou", "atrasado"] } else { &["falhou", "atrasado"] };
+        let tipos: &[&str] = if *agente == RELIABILITY { &["resultado_parcial", "falhou", "atrasado", "canario"] } else { &["falhou", "atrasado"] };
         let tipos: Vec<String> = tipos.iter().map(|t| t.to_string()).collect();
         let novos = cli
             .query(
@@ -666,7 +668,7 @@ async fn carregar(cli: &Client, org: Org, exec: i64, agora: DateTime<Utc>) -> Re
     let projeto: String = r.get::<_, Option<String>>(11).unwrap_or_else(|| fluxo.clone());
     let agenda: Option<String> = r.get(12);
     let evento_em = match tipo.as_str() {
-        "falhou" => match execucao_falha {
+        "falhou" | "canario" => match execucao_falha {
             Some(x) => cli.query_opt("SELECT inicio FROM execucoes WHERE org_id = $1 AND id = $2", &[&org.0, &x]).await.map_err(e)?.map(|r| r.get(0)).unwrap_or(incidente_em),
             None => incidente_em,
         },
@@ -865,7 +867,7 @@ pub async fn registrar_ciclo(cli: &Client, agora: DateTime<Utc>) -> Res<()> {
 /// Ferramentas internas (`tower.*`) que o agente usa em qualquer um dos seus planos, sem repetir. Tudo é leitura.
 pub fn ferramentas_internas(agente: &str) -> Vec<&'static str> {
     let mut v: Vec<&'static str> = Vec::new();
-    for tipo in ["resultado_parcial", "falhou", "atrasado", "diario"] {
+    for tipo in ["resultado_parcial", "falhou", "canario", "atrasado", "diario"] {
         for p in plano(agente, tipo) {
             if p.1.starts_with("tower.") && !v.contains(&p.1) {
                 v.push(p.1);

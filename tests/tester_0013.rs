@@ -290,6 +290,11 @@ async fn rodar_agora_repetido_em_seguida_nao_cria_outra() {
 
 // ------------------------------------------------------------ execução diária concorrente, teto
 
+/// Passos de cada periódico: o FinOps ganhou o passo de orçamento (0015), os outros seguem com seis.
+fn esperados(agente: &str) -> usize {
+    if agente == "finops" { 7 } else { 6 }
+}
+
 #[tokio::test]
 async fn duas_verificacoes_ao_mesmo_tempo_criam_uma_execucao_por_agente_com_seis_passos() {
     let Some(u) = url() else { return };
@@ -303,9 +308,9 @@ async fn duas_verificacoes_ao_mesmo_tempo_criam_uma_execucao_por_agente_com_seis
         for a in ag::PERIODICOS {
             assert_eq!(n_exec(&cli, org, a).await, 1, "{a}: três verificações simultâneas");
             let x = ag::ultima(&cli, Org(org), a).await.unwrap().unwrap();
-            assert_eq!((x.estado.as_str(), x.passos.len()), ("concluida", 6), "{a}: {:?}", x.erro);
+            assert_eq!((x.estado.as_str(), x.passos.len()), ("concluida", esperados(a)), "{a}: {:?}", x.erro);
             let passos: i64 = cli.query_one("SELECT count(*) FROM agente_passos WHERE execucao_id = $1", &[&x.id]).await.unwrap().get(0);
-            assert_eq!(passos, 6, "{a}: passos duplicados");
+            assert_eq!(passos, esperados(a) as i64, "{a}: passos duplicados");
             let resumos = abertos(&cli, org, a).await.iter().filter(|x| x.chave == "resumo").count();
             assert_eq!(resumos, 1);
         }
@@ -357,7 +362,7 @@ async fn organizacao_grande_conclui_em_ate_tres_chamadas_sem_duplicar_execucao_n
     for a in ag::PERIODICOS {
         assert_eq!(n_exec(&cli, org, a).await, 1, "{a}");
         let x = ag::ultima(&cli, Org(org), a).await.unwrap().unwrap();
-        assert_eq!((x.estado.as_str(), x.passos.len()), ("concluida", 6), "{a}: {:?}", x.erro);
+        assert_eq!((x.estado.as_str(), x.passos.len()), ("concluida", esperados(a)), "{a}: {:?}", x.erro);
     }
 }
 

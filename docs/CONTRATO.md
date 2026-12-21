@@ -9,7 +9,8 @@ JSON em snake_case. Datas RFC 3339 com fuso.
 Corpo:
 { "fluxos": [ { "slug": "axapps-diario", "nome": "AxApps diário", "projeto": "axapps",
                "agenda": "0 9 * * *", "descricao": "O que a automação faz (opcional)", "comando": "/home/usuario/axapps/ops/cron/rodar.sh diario",
-               "log_glob": "/home/usuario/axapps/ops/cron/logs/*-diario.log" } ],
+               "log_glob": "/home/usuario/axapps/ops/cron/logs/*-diario.log",
+               "canario": "enviados: [1-9]\\d*" } ],
   "execucoes": [ { "chave": "<sha256 hex de caminho+inicio>", "fluxo": "axapps-diario",
                    "inicio": "2026-11-30T09:00:07-03:00", "fim": "2026-11-30T09:12:40-03:00" | null,
                    "status": "sucesso" | "falha" | "rodando" | "pulada",
@@ -19,12 +20,24 @@ Corpo:
   "batimentos": [ { "fluxo": "axapps-atendente", "visto_em": "2026-11-30T10:05:00-03:00" } ],
   "mudancas": [ { "projeto": "axapps", "sha": "a1b2c3d", "em": "2026-11-30T08:40:00-03:00", "mensagem": "ajusta o diario (ate 120 caracteres)" } ] }
 - fluxos: upsert por slug (não apaga campos do painel: pausado, notas). `descricao` é opcional: quando vem (não vazia), sobrescreve a do painel; quando falta, mantém a existente.
+- canario (opcional, por fluxo): regex que o log final de uma execução de **sucesso** precisa conter (`agente.toml`: `canario = "..."`).
+  Até 200 caracteres e compilável com o crate `regex` (sem retrocesso, limite de programa compilado de 256 KiB); vazio ou ausente
+  remove o canário. Inválido: 400 com `canário do fluxo <slug>: <motivo>` e nada do lote é gravado. O agente local não envia
+  padrão vazio nem acima de 200 caracteres (avisa no stderr). O painel confere o sucesso mais recente de cada fluxo com canário: sem o padrão abre um
+  incidente `canario` ("Sucesso sem resultado", um aberto por fluxo, 7 dias de janela); um sucesso com o padrão o recupera; sem o
+  campo no fluxo o incidente é encerrado. O Reliability trata como `falhou` e a Operação mostra "Sucesso sem resultado".
+- orçamento por fluxo não vem do agente: é definido no painel (detalhe do fluxo, operador ou dono, auditado) em US$ e em minutos
+  por mês. O FinOps compara com o gasto real (`custo_usd` informado e tempo das execuções) e a projeção linear do mês.
 - execucoes: upsert por chave (rodando -> sucesso/falha atualiza a mesma linha).
 - custo de IA (opcional, por execução): `custo_usd` (número entre 0 e 1.000.000) e `tokens` (inteiro entre 0 e 10^12). O fluxo informa
   escrevendo no log linhas `TOWER_CUSTO_USD=<n>` e `TOWER_TOKENS=<n>` (ponto decimal); o agente local lê a **última ocorrência** de cada
   uma no log inteiro (não só nas últimas 200 linhas), ignora valor inválido ou negativo e envia só os campos que achou. Reenviar a mesma
   execução sem os campos não apaga o que já foi gravado. O FinOps soma por mês e por fluxo; sem o dado, mostra "nenhum fluxo informa".
   Valor fora da faixa (teto `MAX_CUSTO_USD` = 1.000.000 e `MAX_TOKENS` = 10^12, o mesmo no painel e no agente): o agente local não envia o campo e, se chegar à API, o painel grava NULL nesse campo e aceita o resto do lote.
+- tempo por passo (opcional, raio-x de `/execucoes/{id}`): o comando imprime no log, no começo de cada etapa, uma linha
+  `TOWER_PASSO=<nome> <horário RFC 3339>` (ex.: `echo "TOWER_PASSO=baixar $(date -Iseconds)"`; nome sem espaço, até 60 caracteres). O painel lê os pares
+  na ordem em que aparecem no log final (as últimas 200 linhas): cada passo dura até o início do seguinte e o último, até o fim da execução.
+  Linha sem nome ou com horário inválido é ignorada. Sem essas linhas, a seção mostra como ativar. Nada é executado pelo painel.
 - batimentos: atualiza ultimo_batimento do fluxo (fluxos sem marcador de execução).
 - mudancas: commits recentes do diretório do fluxo, lidos pelo agente com `git -C <dir> log --since=30.days --no-merges`
   (diretório do `cd <dir>` do `comando`; sem `cd`, o do `log_glob` subindo até achar `.git`). Só projeto, `sha` (7 caracteres),

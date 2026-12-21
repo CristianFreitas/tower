@@ -56,6 +56,9 @@ pub struct FluxoIn {
     pub comando: String,
     #[serde(default)]
     pub log_glob: String,
+    /// Canário de resultado: regex que o log final de uma execução de sucesso precisa ter (até 200 caracteres).
+    #[serde(default)]
+    pub canario: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -131,6 +134,9 @@ pub fn validar(p: &Ingest, agora: DateTime<Utc>) -> Result<(), String> {
         }
         if limpa(&f.nome).chars().count() > MAX_TEXTO {
             return Err(format!("nome do fluxo {slug} passa de {MAX_TEXTO} caracteres"));
+        }
+        if let Some(c) = &f.canario {
+            crate::canario::validar(&limpa(c)).map_err(|m| format!("canário do fluxo {slug}: {m}"))?;
         }
     }
     for x in &p.execucoes {
@@ -234,6 +240,15 @@ pub async fn ingerir(cli: &mut Client, org: Org, p: &Ingest) -> Result<Resultado
                comando=EXCLUDED.comando, log_glob=EXCLUDED.log_glob,
                descricao=COALESCE(NULLIF(EXCLUDED.descricao, ''), fluxos.descricao), atualizado_em=now()",
             &[&col(|f| &f.slug), &col(|f| &f.nome), &col(|f| &f.projeto), &col(|f| &f.agenda), &col(|f| &f.comando), &col(|f| &f.log_glob), &desc, &org.0],
+        )
+        .await
+        .map_err(b)?;
+        // O canário é sempre o que o agente declara: fluxo sem o campo volta a não ter canário.
+        let slugs = col(|f| &f.slug);
+        let canarios: Vec<Option<String>> = fluxos.iter().map(|f| crate::canario::normalizar(f.canario.as_deref())).collect();
+        tx.execute(
+            "UPDATE fluxos SET canario = t.c FROM UNNEST($1::text[], $2::text[]) AS t(slug, c) WHERE fluxos.org_id = $3 AND fluxos.slug = t.slug AND fluxos.canario IS DISTINCT FROM t.c",
+            &[&slugs, &canarios, &org.0],
         )
         .await
         .map_err(b)?;
@@ -402,6 +417,11 @@ pub struct Fluxo {
     pub notas: String,
     pub ultimo_batimento: Option<DateTime<Utc>>,
     pub criado_em: DateTime<Utc>,
+    /// Regex que o log de um sucesso precisa ter (0015).
+    pub canario: Option<String>,
+    /// Orçamento mensal de IA em US$ e em minutos de agente (0015).
+    pub orcamento_usd_mes: Option<f64>,
+    pub orcamento_min_mes: Option<i32>,
 }
 
 fn fluxo_de(r: &Row) -> Fluxo {
@@ -417,11 +437,14 @@ fn fluxo_de(r: &Row) -> Fluxo {
         notas: r.get("notas"),
         ultimo_batimento: r.get("ultimo_batimento"),
         criado_em: r.get("criado_em"),
+        canario: r.get("canario"),
+        orcamento_usd_mes: r.get("orcamento_usd_mes"),
+        orcamento_min_mes: r.get("orcamento_min_mes"),
     }
 }
 
 pub async fn fluxo(cli: &Client, org: Org, slug: &str) -> Res<Option<Fluxo>> {
-    Ok(cli.query_opt("SELECT slug, nome, descricao, projeto, agenda, comando, log_glob, pausado, notas, ultimo_batimento, criado_em FROM fluxos WHERE org_id=$2 AND slug=$1", &[&slug, &org.0]).await.map_err(e)?.as_ref().map(fluxo_de))
+    Ok(cli.query_opt("SELECT slug, nome, descricao, projeto, agenda, comando, log_glob, pausado, notas, ultimo_batimento, criado_em, canario, orcamento_usd_mes::float8 AS orcamento_usd_mes, orcamento_min_mes FROM fluxos WHERE org_id=$2 AND slug=$1", &[&slug, &org.0]).await.map_err(e)?.as_ref().map(fluxo_de))
 }
 
 pub struct ResumoFluxo {
@@ -461,7 +484,7 @@ pub const FLUXO_TESTE: &str = "tower-teste";
 pub async fn resumos(cli: &Client, org: Org) -> Res<Vec<ResumoFluxo>> {
     let rs = cli
         .query(
-            "SELECT f.slug, f.nome, f.descricao, f.projeto, f.agenda, f.comando, f.log_glob, f.pausado, f.notas, f.ultimo_batimento, f.criado_em, u.id AS ultimo_id, u.status AS ultimo_status, u.inicio AS ultimo_inicio,
+            "SELECT f.slug, f.nome, f.descricao, f.projeto, f.agenda, f.comando, f.log_glob, f.pausado, f.notas, f.ultimo_batimento, f.criado_em, f.canario, f.orcamento_usd_mes::float8 AS orcamento_usd_mes, f.orcamento_min_mes, u.id AS ultimo_id, u.status AS ultimo_status, u.inicio AS ultimo_inicio,
                     EXTRACT(EPOCH FROM (u.fim - u.inicio))::float8 AS ultima_duracao
              FROM fluxos f
              LEFT JOIN LATERAL (SELECT x.id, x.status, x.inicio, x.fim FROM execucoes x WHERE x.org_id=f.org_id AND x.fluxo=f.slug ORDER BY inicio DESC LIMIT 1) u ON true
