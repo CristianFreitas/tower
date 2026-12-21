@@ -232,6 +232,7 @@ pub(super) async fn inicio(State(st): S, p: Painel) -> Response {
             }
         }
     };
+    let corpo = html! { (corpo) @if p.info.demo { (crate::demo::regras()) } };
     pagina(Some(&p), "Operação", "/", corpo).into_response()
 }
 

@@ -200,7 +200,7 @@ pub async fn verificar_org(cli: &mut Client, org: Org, agora: DateTime<Utc>, ret
         .query(
             "SELECT f.slug, f.agenda, f.pausado, f.criado_em, f.ultimo_batimento,
                     (SELECT max(x.inicio) FROM execucoes x WHERE x.org_id = f.org_id AND x.fluxo = f.slug)
-             FROM fluxos f WHERE f.org_id = $1",
+             FROM fluxos f WHERE f.org_id = $1 AND f.slug <> 'tower-teste'",
             &[&org.0],
         )
         .await
@@ -279,7 +279,7 @@ pub async fn avaliar_falhas(cli: &mut Client, org: Org, agora: DateTime<Utc>) ->
             "INSERT INTO incidentes (org_id, fluxo, tipo, aberto_em, execucao_id)
              SELECT $1, u.fluxo, 'falhou', $2, u.id FROM (
                SELECT DISTINCT ON (x.fluxo) x.fluxo, x.id FROM execucoes x
-               WHERE x.org_id = $1 AND x.status = 'falha' AND x.inicio >= $3
+               WHERE x.org_id = $1 AND x.status = 'falha' AND x.inicio >= $3 AND x.fluxo <> 'tower-teste'
                  AND NOT EXISTS (SELECT 1 FROM execucoes s WHERE s.org_id = x.org_id AND s.fluxo = x.fluxo AND s.status = 'sucesso' AND s.inicio > x.inicio)
                  AND NOT EXISTS (SELECT 1 FROM incidentes i WHERE i.org_id = x.org_id AND i.tipo = 'falhou' AND i.execucao_id = x.id)
                ORDER BY x.fluxo, x.inicio DESC) u

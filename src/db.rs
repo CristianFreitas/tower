@@ -16,6 +16,7 @@ const MIGRACOES: &[(&str, &str)] = &[
     ("0007_agentes", include_str!("../migrations/0007_agentes.sql")),
     ("0008_achados", include_str!("../migrations/0008_achados.sql")),
     ("0009_especialistas", include_str!("../migrations/0009_especialistas.sql")),
+    ("0010_demo", include_str!("../migrations/0010_demo.sql")),
     ("0011_canario_orcamento", include_str!("../migrations/0011_canario_orcamento.sql")),
 ];
 
@@ -108,6 +109,9 @@ impl Db {
             Err(_) => pool.get().await.map_err(|e| format!("banco indisponível: {}", cadeia(&e)))?,
         };
         migrar(&mut cli).await?;
+        if std::env::var("TOWER_DEMO").is_ok_and(|v| v.trim() == "1") {
+            crate::demo::semear(&cli).await?;
+        }
         if let Some(b) = &self.bootstrap {
             crate::dados::bootstrap(&mut cli, &b.email, &b.senha, &b.token, crate::auth::hash_senha).await?;
         }

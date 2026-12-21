@@ -78,6 +78,7 @@ type S = State<Arc<Estado>>;
 pub fn router(estado: Arc<Estado>) -> Router {
     Router::new()
         .route("/", get(operacao::inicio))
+        .route("/relatorio", get(relatorio::relatorio_pagina))
         .route("/agentes", get(agentes::agentes_pagina))
         .route("/agentes/{slug}", get(agentes::agente_pagina))
         .route("/agentes/{slug}/fragmento", get(agentes::agente_fragmento))
@@ -86,7 +87,8 @@ pub fn router(estado: Arc<Estado>) -> Router {
         .route("/agentes/{slug}/execucoes/{id}/pausar", post(agentes::agente_pausar))
         .route("/agentes/{slug}/execucoes/{id}/retomar", post(agentes::agente_retomar))
         .route("/permissoes", get(agentes::permissoes_pagina))
-        .route("/conectar", get(agentes::conectar_pagina))
+        .route("/conectar", get(onboarding::conectar_pagina))
+        .route("/conectar/teste", post(onboarding::evento_teste))
         .route("/estatico/{arquivo}", get(estatico))
         .route("/login", get(login_form).post(login_enviar.layer(DefaultBodyLimit::max(LIMITE_LOGIN))))
         .route("/sair", post(sair))
@@ -360,6 +362,11 @@ async fn guarda_interna(st: Arc<Estado>, mut req: Request, next: Next) -> Respon
         if caminho != "/login" && !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS) && !mesma_origem(h) {
             return texto(StatusCode::FORBIDDEN, "origem não permitida");
         }
+        // Organização de demonstração: nenhuma escrita, nem de dono de outra organização (só sair e trocar de org).
+        let escrita = !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
+        if escrita && !matches!(caminho.as_str(), "/login" | "/sair" | "/org/trocar") && req.extensions().get::<Painel>().is_some_and(|p| p.info.demo) {
+            return pagina_erro(StatusCode::FORBIDDEN, "Esta é a demonstração: os dados são fictícios e nada pode ser alterado aqui. Troque de organização para agir.");
+        }
     }
     next.run(req).await
 }
@@ -465,6 +472,7 @@ fn pagina(ctx: Option<&Painel>, titulo: &str, ativo: &str, corpo: Markup) -> Mar
     if operador {
         itens.push(("/conexoes", "Conexões"));
     }
+    itens.push(("/relatorio", "Relatório"));
     itens.push(("/permissoes", "Permissões"));
     itens.push(("/conectar", "Conectar"));
     let ativo_nav = |href: &str| ativo == href || (href != "/" && ativo.starts_with(href));
@@ -517,6 +525,7 @@ fn pagina(ctx: Option<&Painel>, titulo: &str, ativo: &str, corpo: Markup) -> Mar
                         }
                     }
                 }
+                @if ctx.is_some_and(|c| c.info.demo) { (crate::demo::faixa()) }
                 main id="conteudo" class="conteudo" { (corpo) }
             }
         }
@@ -576,8 +585,10 @@ mod agentes;
 mod conexoes;
 mod fluxo_painel;
 mod mapa;
+mod onboarding;
 mod operacao;
 mod raiox;
+mod relatorio;
 
 // ---------- login ----------
 
@@ -1579,6 +1590,10 @@ async fn api_ingest(State(st): S, org: Org, corpo: Result<Bytes, BytesRejection>
         Ok(p) => p,
         Err(e) => return json_erro(StatusCode::BAD_REQUEST, &format!("JSON inválido: {e}")),
     };
+    // `tower-teste` é do botão de evento de teste: um job real com esse nome sumiria dos alertas.
+    if ing.fluxos.iter().any(|f| f.slug.trim() == dados::FLUXO_TESTE) || ing.execucoes.iter().any(|x| x.fluxo.trim() == dados::FLUXO_TESTE) {
+        return json_erro(StatusCode::BAD_REQUEST, &format!("o slug {} é reservado para o evento de teste da Tower; use outro nome", dados::FLUXO_TESTE));
+    }
     let mut cli = match st.db.client().await {
         Ok(c) => c,
         Err(m) => return json_erro_interno(&m),

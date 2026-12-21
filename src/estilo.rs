@@ -276,6 +276,10 @@ ol.log li::before{content:counter(l);text-align:right;color:var(--ink2);user-sel
 ol.log li.erro{background:var(--bg);color:var(--bad);font-weight:700;box-shadow:inset 5px 0 0 var(--bad)}
 ol.log li:target{outline:3px solid var(--info);outline-offset:-3px}
 
+[hidden]{display:none!important}
+/* demonstração */
+.faixa-demo{background:var(--plano2);color:var(--ink);border-bottom:6px solid var(--sinal);padding:8px 20px;font-size:14px}
+.regras-demo{padding-left:20px;display:grid;gap:6px}
 /* agentes, permissões, conectar */
 .lista-ag{display:grid;gap:16px}
 .ag-linha{display:grid;grid-template-columns:minmax(170px,.8fr) minmax(0,2fr) minmax(150px,.7fr);gap:20px;align-items:start;padding:18px 20px;border:2px solid var(--ink);background:var(--bg)}

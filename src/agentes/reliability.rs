@@ -434,7 +434,7 @@ async fn fatos_atraso(cli: &Client, org: Org, c: &Contexto) -> Result<FatosAtras
     // Fluxo ainda não cadastrado: não há sinal.
     let ultimo_sinal: Option<DateTime<Utc>> = r.ok().and_then(|r| r.get(0));
     let outros_batimentos: i64 = cli
-        .query_one("SELECT count(*) FROM fluxos WHERE org_id = $1 AND slug <> $2 AND ultimo_batimento >= $3", &[&org.0, &c.fluxo, &(c.agora - Duration::minutes(SINAL_VIVO_MIN))])
+        .query_one("SELECT count(*) FROM fluxos WHERE org_id = $1 AND slug <> $2 AND slug <> 'tower-teste' AND ultimo_batimento >= $3", &[&org.0, &c.fluxo, &(c.agora - Duration::minutes(SINAL_VIVO_MIN))])
         .await
         .map_err(|x| banco(e(x)))?
         .get(0);

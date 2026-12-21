@@ -71,7 +71,7 @@ async fn tempo_total(cli: &Client, org: Org, de: DateTime<Utc>, ate: DateTime<Ut
     let r = cli
         .query_one(
             "SELECT COALESCE(sum(extract(epoch FROM fim - inicio)), 0)::float8, count(*) FROM execucoes
-             WHERE org_id = $1 AND fim IS NOT NULL AND status IN ('sucesso','falha') AND inicio >= $2 AND inicio < $3",
+             WHERE org_id = $1 AND fluxo <> 'tower-teste' AND fim IS NOT NULL AND status IN ('sucesso','falha') AND inicio >= $2 AND inicio < $3",
             &[&org.0, &de, &ate],
         )
         .await
@@ -85,7 +85,7 @@ async fn por_fluxo(cli: &Client, org: Org, c: &Contexto) -> Result<Saida, Falha>
     let rs = cli
         .query(
             "SELECT fluxo, sum(extract(epoch FROM fim - inicio))::float8, count(*) FROM execucoes
-             WHERE org_id = $1 AND fim IS NOT NULL AND status IN ('sucesso','falha') AND inicio >= $2 AND inicio <= $3
+             WHERE org_id = $1 AND fluxo <> 'tower-teste' AND fim IS NOT NULL AND status IN ('sucesso','falha') AND inicio >= $2 AND inicio <= $3
              GROUP BY fluxo ORDER BY 2 DESC, 1 LIMIT 5",
             &[&org.0, &ini, &c.agora],
         )
@@ -140,7 +140,7 @@ async fn custo_ia(cli: &Client, org: Org, c: &Contexto) -> Result<Saida, Falha> 
     let r = cli
         .query_one(
             "SELECT count(*) FILTER (WHERE custo_usd IS NOT NULL OR tokens IS NOT NULL), COALESCE(sum(custo_usd), 0)::float8, COALESCE(sum(tokens), 0)::int8
-             FROM execucoes WHERE org_id = $1 AND inicio >= $2 AND inicio <= $3",
+             FROM execucoes WHERE org_id = $1 AND fluxo <> 'tower-teste' AND inicio >= $2 AND inicio <= $3",
             &[&org.0, &ini, &c.agora],
         )
         .await
@@ -160,7 +160,7 @@ async fn custo_ia(cli: &Client, org: Org, c: &Contexto) -> Result<Saida, Falha> 
         let top = cli
             .query(
                 "SELECT fluxo, COALESCE(sum(custo_usd), 0)::float8, COALESCE(sum(tokens), 0)::int8 FROM execucoes
-                 WHERE org_id = $1 AND inicio >= $2 AND inicio <= $3 AND (custo_usd IS NOT NULL OR tokens IS NOT NULL)
+                 WHERE org_id = $1 AND fluxo <> 'tower-teste' AND inicio >= $2 AND inicio <= $3 AND (custo_usd IS NOT NULL OR tokens IS NOT NULL)
                  GROUP BY fluxo ORDER BY 2 DESC, 3 DESC, 1 LIMIT 3",
                 &[&org.0, &ini, &c.agora],
             )
@@ -189,7 +189,7 @@ async fn tower(cli: &Client, org: Org, c: &Contexto) -> Result<Saida, Falha> {
         .map_err(|x| banco(e(x)))?
         .get(0);
     let recebidas: i64 = cli
-        .query_one("SELECT count(*) FROM execucoes WHERE org_id = $1 AND inicio >= $2 AND inicio <= $3", &[&org.0, &(c.agora - Duration::hours(24)), &c.agora])
+        .query_one("SELECT count(*) FROM execucoes WHERE org_id = $1 AND fluxo <> 'tower-teste' AND inicio >= $2 AND inicio <= $3", &[&org.0, &(c.agora - Duration::hours(24)), &c.agora])
         .await
         .map_err(|x| banco(e(x)))?
         .get(0);
